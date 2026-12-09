@@ -986,10 +986,10 @@ fn unavailable_are_not_used_http() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[CHECKING] baz v0.0.2
-[CHECKING] bar v0.0.2
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
@@ -1006,10 +1006,10 @@ fn unavailable_are_not_used_git() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[CHECKING] baz v0.0.2
-[CHECKING] bar v0.0.2
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
@@ -1027,10 +1027,10 @@ fn unknown_availability_is_not_used_http() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[CHECKING] baz v0.0.2
-[CHECKING] bar v0.0.2
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
@@ -1047,10 +1047,10 @@ fn unknown_availability_is_not_used_git() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[CHECKING] baz v0.0.2
-[CHECKING] bar v0.0.2
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
@@ -1068,10 +1068,10 @@ fn non_string_availability_is_not_used_http() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[CHECKING] baz v0.0.2
-[CHECKING] bar v0.0.2
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
@@ -1088,10 +1088,10 @@ fn non_string_availability_is_not_used_git() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
-[CHECKING] baz v0.0.2
-[CHECKING] bar v0.0.2
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
@@ -1232,9 +1232,14 @@ fn relying_on_unavailable_is_bad_http() {
     let p = project_pinned_to_baz(|p| p.availability(Package::UNAVAILABLE));
 
     cargo_with_availability(&p, "generate-lockfile")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 2 packages to highest compatible versions
+[ERROR] failed to select a version for the requirement `baz = "=0.0.2"`
+  version 0.0.2 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `bar v0.0.1`
+    ... which satisfies dependency `bar = "*"` of package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1245,9 +1250,14 @@ fn relying_on_unavailable_is_bad_git() {
     let p = project_pinned_to_baz(|p| p.availability(Package::UNAVAILABLE));
 
     cargo_with_availability(&p, "generate-lockfile")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 2 packages to highest compatible versions
+[ERROR] failed to select a version for the requirement `baz = "=0.0.2"`
+  version 0.0.2 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `bar v0.0.1`
+    ... which satisfies dependency `bar = "*"` of package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1366,17 +1376,25 @@ fn unavailable_in_lockfiles_are_bad_http() {
     let p = locked_project_with_refreshed_index(|p| p.availability(Package::UNAVAILABLE));
 
     cargo_with_availability(&p, "check")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] failed to select a version for the requirement `bar = "*"` (locked to 0.0.1)
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
 
     cargo_with_availability(&p, "update")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 0 packages to highest compatible versions
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1387,17 +1405,25 @@ fn unavailable_in_lockfiles_are_bad_git() {
     let p = locked_project_with_refreshed_index(|p| p.availability(Package::UNAVAILABLE));
 
     cargo_with_availability(&p, "check")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] failed to select a version for the requirement `bar = "*"` (locked to 0.0.1)
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
 
     cargo_with_availability(&p, "update")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 0 packages to highest compatible versions
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1410,9 +1436,13 @@ fn unavailable_take_precedence_over_yanked_and_is_bad_in_lockfiles_http() {
         locked_project_with_refreshed_index(|p| p.yanked(true).availability(Package::UNAVAILABLE));
 
     cargo_with_availability(&p, "check")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] failed to select a version for the requirement `bar = "*"` (locked to 0.0.1)
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1422,7 +1452,7 @@ fn unavailable_take_precedence_over_yanked_and_is_bad_in_lockfiles_http() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `bar = "*"`
-  version 0.0.1 is yanked
+  version 0.0.1 is unavailable
 location searched: `dummy-registry` index (which is replacing registry `crates-io`)
 required by package `foo v0.0.1 ([ROOT]/foo)`
 
@@ -1436,9 +1466,13 @@ fn unavailable_take_precedence_over_yanked_and_is_bad_in_lockfiles_git() {
         locked_project_with_refreshed_index(|p| p.yanked(true).availability(Package::UNAVAILABLE));
 
     cargo_with_availability(&p, "check")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] failed to select a version for the requirement `bar = "*"` (locked to 0.0.1)
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1448,7 +1482,7 @@ fn unavailable_take_precedence_over_yanked_and_is_bad_in_lockfiles_git() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `bar = "*"`
-  version 0.0.1 is yanked
+  version 0.0.1 is unavailable
 location searched: `dummy-registry` index (which is replacing registry `crates-io`)
 required by package `foo v0.0.1 ([ROOT]/foo)`
 
@@ -1552,18 +1586,25 @@ fn unavailable_in_lockfiles_are_ok_for_other_update_http() {
 
     Package::new("baz", "0.0.2").publish();
     cargo_with_availability(&p, "update")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 1 package to highest compatible version
-[UPDATING] baz v0.0.1 -> v0.0.2
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
 
     cargo_with_availability(&p, "update baz")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 0 packages to highest compatible versions
+[ERROR] failed to select a version for the requirement `bar = "*"` (locked to 0.0.1)
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1585,18 +1626,25 @@ fn unavailable_in_lockfiles_are_ok_for_other_update_git() {
 
     Package::new("baz", "0.0.2").publish();
     cargo_with_availability(&p, "update")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 1 package to highest compatible version
-[UPDATING] baz v0.0.1 -> v0.0.2
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
 
     cargo_with_availability(&p, "update baz")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 0 packages to highest compatible versions
+[ERROR] failed to select a version for the requirement `bar = "*"` (locked to 0.0.1)
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1661,15 +1709,13 @@ fn unavailable_in_lockfiles_is_not_ok_despite_new_dep_http() {
     );
 
     cargo_with_availability(&p, "check")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 1 package to highest compatible version
-[ADDING] baz v0.0.1
-[DOWNLOADING] crates ...
-[DOWNLOADED] baz v0.0.1 (registry `dummy-registry`)
-[CHECKING] baz v0.0.1
-[CHECKING] foo v0.0.1 ([ROOT]/foo)
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();
@@ -1683,15 +1729,13 @@ fn unavailable_in_lockfiles_is_not_ok_despite_new_dep_git() {
     );
 
     cargo_with_availability(&p, "check")
+        .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[LOCKING] 1 package to highest compatible version
-[ADDING] baz v0.0.1
-[DOWNLOADING] crates ...
-[DOWNLOADED] baz v0.0.1 (registry `dummy-registry`)
-[CHECKING] baz v0.0.1
-[CHECKING] foo v0.0.1 ([ROOT]/foo)
-[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is unavailable
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
 
 "#]])
         .run();

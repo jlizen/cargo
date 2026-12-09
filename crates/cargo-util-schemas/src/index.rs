@@ -111,6 +111,7 @@ pub struct IndexPackage<'a> {
 /// The known wire values of index entries' "availability" field.
 /// Unknown values fall back to "unavailable".
 #[derive(Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
 pub enum Availability {
     #[default]
     Available,

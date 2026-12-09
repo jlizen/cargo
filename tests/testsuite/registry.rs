@@ -14,7 +14,7 @@ use cargo_test_support::paths::{self, ReadOnly};
 use cargo_test_support::registry::{
     self, Dependency, Package, RegistryBuilder, Response, TestRegistry, registry_path,
 };
-use cargo_test_support::{basic_manifest, project, str};
+use cargo_test_support::{Project, basic_manifest, project, str};
 use cargo_test_support::{git, t};
 use cargo_util::paths::remove_dir_all;
 
@@ -897,10 +897,44 @@ fn lockfile_locks_transitively(
         .run();
 }
 
+fn bar_manifest(extra_dependencies: &str) -> String {
+    format!(
+        r#"
+        {}
+        [lints.cargo]
+        default = "allow"
+
+        [dependencies]
+        bar = "*"
+        {extra_dependencies}
+    "#,
+        basic_manifest("foo", "0.0.1")
+    )
+}
+
+fn bar_project(extra_dependencies: &str) -> Project {
+    project()
+        .file("Cargo.toml", &bar_manifest(extra_dependencies))
+        .file("src/main.rs", "fn main() {}")
+        .build()
+}
+
+fn fresh_resolution_project(configure_latest: impl Fn(&mut Package) -> &mut Package) -> Project {
+    let p = bar_project("");
+    Package::new("baz", "0.0.1").publish();
+    configure_latest(&mut Package::new("baz", "0.0.2")).publish();
+    Package::new("bar", "0.0.1").dep("baz", "*").publish();
+    configure_latest(Package::new("bar", "0.0.2").dep("baz", "*")).publish();
+    p
+}
+
 #[cargo_test]
 fn yanks_are_not_used_http() {
     let _server = setup_http();
-    yanks_are_not_used(str![[r#"
+    let p = fresh_resolution_project(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
@@ -911,12 +945,16 @@ fn yanks_are_not_used_http() {
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]]);
+"#]])
+        .run();
 }
 
 #[cargo_test]
 fn yanks_are_not_used_git() {
-    yanks_are_not_used(str![[r#"
+    let p = fresh_resolution_project(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
 [DOWNLOADING] crates ...
@@ -927,45 +965,26 @@ fn yanks_are_not_used_git() {
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]]);
+"#]])
+        .run();
 }
 
-fn yanks_are_not_used(expected: impl IntoData) {
-    let p = project()
-        .file(
-            "Cargo.toml",
-            r#"
-                [package]
-                name = "foo"
-                version = "0.0.1"
-                edition = "2015"
-                authors = []
-
-                [dependencies]
-                bar = "*"
-
-                [lints.cargo]
-                default = "allow"
-            "#,
-        )
-        .file("src/main.rs", "fn main() {}")
-        .build();
-
+fn project_pinned_to_baz(configure: impl FnOnce(&mut Package) -> &mut Package) -> Project {
+    let p = bar_project("");
     Package::new("baz", "0.0.1").publish();
-    Package::new("baz", "0.0.2").yanked(true).publish();
-    Package::new("bar", "0.0.1").dep("baz", "*").publish();
-    Package::new("bar", "0.0.2")
-        .dep("baz", "*")
-        .yanked(true)
-        .publish();
-
-    p.cargo("check").with_stderr_data(expected).run();
+    configure(&mut Package::new("baz", "0.0.2")).publish();
+    Package::new("bar", "0.0.1").dep("baz", "=0.0.2").publish();
+    p
 }
 
 #[cargo_test]
 fn relying_on_a_yank_is_bad_http() {
     let _server = setup_http();
-    relying_on_a_yank_is_bad(str![[r#"
+    let p = project_pinned_to_baz(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `baz = "=0.0.2"`
   version 0.0.2 is yanked
@@ -973,12 +992,17 @@ location searched: `dummy-registry` index (which is replacing registry `crates-i
 required by package `bar v0.0.1`
     ... which satisfies dependency `bar = "*"` of package `foo v0.0.1 ([ROOT]/foo)`
 
-"#]]);
+"#]])
+        .run();
 }
 
 #[cargo_test]
 fn relying_on_a_yank_is_bad_git() {
-    relying_on_a_yank_is_bad(str![[r#"
+    let p = project_pinned_to_baz(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `baz = "=0.0.2"`
   version 0.0.2 is yanked
@@ -986,214 +1010,163 @@ location searched: `dummy-registry` index (which is replacing registry `crates-i
 required by package `bar v0.0.1`
     ... which satisfies dependency `bar = "*"` of package `foo v0.0.1 ([ROOT]/foo)`
 
-"#]]);
+"#]])
+        .run();
 }
 
-fn relying_on_a_yank_is_bad(expected: impl IntoData) {
-    let p = project()
-        .file(
-            "Cargo.toml",
-            r#"
-                [package]
-                name = "foo"
-                version = "0.0.1"
-                edition = "2015"
-                authors = []
+fn lock_and_republish_bar(p: &Project, configure: impl FnOnce(&mut Package) -> &mut Package) {
+    Package::new("bar", "0.0.1").publish();
+    p.cargo("check").run();
 
-                [dependencies]
-                bar = "*"
-            "#,
-        )
-        .file("src/main.rs", "fn main() {}")
-        .build();
-
-    Package::new("baz", "0.0.1").publish();
-    Package::new("baz", "0.0.2").yanked(true).publish();
-    Package::new("bar", "0.0.1").dep("baz", "=0.0.2").publish();
-
-    p.cargo("check")
-        .with_status(101)
-        .with_stderr_data(expected)
-        .run();
+    // Replace the existing index entry for the locked version.
+    registry_path().join("3/b/bar").rm_rf();
+    configure(&mut Package::new("bar", "0.0.1")).publish();
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_http() {
     let _server = setup_http();
-    yanks_in_lockfiles_are_ok(
-        str![[r#"
+    let p = bar_project("");
+    lock_and_republish_bar(&p, |p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]],
-        str![[r#"
+"#]])
+        .run();
+
+    p.cargo("update")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `bar = "*"`
   version 0.0.1 is yanked
 location searched: `dummy-registry` index (which is replacing registry `crates-io`)
 required by package `foo v0.0.1 ([ROOT]/foo)`
 
-"#]],
-    );
+"#]])
+        .run();
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_git() {
-    yanks_in_lockfiles_are_ok(
-        str![[r#"
+    let p = bar_project("");
+    lock_and_republish_bar(&p, |p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]],
-        str![[r#"
+"#]])
+        .run();
+
+    p.cargo("update")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `bar = "*"`
   version 0.0.1 is yanked
 location searched: `dummy-registry` index (which is replacing registry `crates-io`)
 required by package `foo v0.0.1 ([ROOT]/foo)`
 
-"#]],
-    );
+"#]])
+        .run();
 }
 
-fn yanks_in_lockfiles_are_ok(expected_check: impl IntoData, expected_update: impl IntoData) {
-    let p = project()
-        .file(
-            "Cargo.toml",
-            r#"
-                [package]
-                name = "foo"
-                version = "0.0.1"
-                edition = "2015"
-                authors = []
-
-                [dependencies]
-                bar = "*"
-
-                [lints.cargo]
-                default = "allow"
-            "#,
-        )
-        .file("src/main.rs", "fn main() {}")
-        .build();
-
-    Package::new("bar", "0.0.1").publish();
-
-    p.cargo("check").run();
-
-    registry_path().join("3").rm_rf();
-
-    Package::new("bar", "0.0.1").yanked(true).publish();
-
-    p.cargo("check").with_stderr_data(expected_check).run();
-
-    p.cargo("update")
-        .with_status(101)
-        .with_stderr_data(expected_update)
-        .run();
+fn project_with_locked_bar_and_baz(
+    configure: impl FnOnce(&mut Package) -> &mut Package,
+) -> Project {
+    let p = bar_project(r#"baz = "*""#);
+    Package::new("baz", "0.0.1").publish();
+    lock_and_republish_bar(&p, configure);
+    p
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_for_other_update_http() {
     let _server = setup_http();
-    yanks_in_lockfiles_are_ok_for_other_update(
-        str![[r#"
+    let p = project_with_locked_bar_and_baz(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]],
-        str![[r#"
+"#]])
+        .run();
+
+    Package::new("baz", "0.0.2").publish();
+    p.cargo("update")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `bar = "*"`
   version 0.0.1 is yanked
 location searched: `dummy-registry` index (which is replacing registry `crates-io`)
 required by package `foo v0.0.1 ([ROOT]/foo)`
 
-"#]],
-        str![[r#"
+"#]])
+        .run();
+
+    p.cargo("update baz")
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
 [UPDATING] baz v0.0.1 -> v0.0.2
 
-"#]],
-    );
+"#]])
+        .run();
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_for_other_update_git() {
-    yanks_in_lockfiles_are_ok_for_other_update(
-        str![[r#"
+    let p = project_with_locked_bar_and_baz(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]],
-        str![[r#"
+"#]])
+        .run();
+
+    Package::new("baz", "0.0.2").publish();
+    p.cargo("update")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [ERROR] failed to select a version for the requirement `bar = "*"`
   version 0.0.1 is yanked
 location searched: `dummy-registry` index (which is replacing registry `crates-io`)
 required by package `foo v0.0.1 ([ROOT]/foo)`
 
-"#]],
-        str![[r#"
+"#]])
+        .run();
+
+    p.cargo("update baz")
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
 [UPDATING] baz v0.0.1 -> v0.0.2
 
-"#]],
-    );
+"#]])
+        .run();
 }
 
-fn yanks_in_lockfiles_are_ok_for_other_update(
-    expected_check: impl IntoData,
-    expected_update: impl IntoData,
-    expected_other_update: impl IntoData,
-) {
-    let p = project()
-        .file(
-            "Cargo.toml",
-            r#"
-                [package]
-                name = "foo"
-                version = "0.0.1"
-                edition = "2015"
-                authors = []
-
-                [dependencies]
-                bar = "*"
-                baz = "*"
-
-                [lints.cargo]
-                default = "allow"
-            "#,
-        )
-        .file("src/main.rs", "fn main() {}")
-        .build();
-
-    Package::new("bar", "0.0.1").publish();
+fn project_with_new_dependency(configure: impl FnOnce(&mut Package) -> &mut Package) -> Project {
+    let p = bar_project("");
+    lock_and_republish_bar(&p, configure);
     Package::new("baz", "0.0.1").publish();
-
-    p.cargo("check").run();
-
-    registry_path().join("3").rm_rf();
-
-    Package::new("bar", "0.0.1").yanked(true).publish();
-    Package::new("baz", "0.0.1").publish();
-
-    p.cargo("check").with_stderr_data(expected_check).run();
-
-    Package::new("baz", "0.0.2").publish();
-
-    p.cargo("update")
-        .with_status(101)
-        .with_stderr_data(expected_update)
-        .run();
-
-    p.cargo("update baz")
-        .with_stderr_data(expected_other_update)
-        .run();
+    p.change_file("Cargo.toml", &bar_manifest(r#"baz = "*""#));
+    p
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_with_new_dep_http() {
     let _server = setup_http();
-    yanks_in_lockfiles_are_ok_with_new_dep(str![[r#"
+    let p = project_with_new_dependency(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
 [ADDING] baz v0.0.1
@@ -1203,12 +1176,16 @@ fn yanks_in_lockfiles_are_ok_with_new_dep_http() {
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]]);
+"#]])
+        .run();
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_with_new_dep_git() {
-    yanks_in_lockfiles_are_ok_with_new_dep(str![[r#"
+    let p = project_with_new_dependency(|p| p.yanked(true));
+
+    p.cargo("check")
+        .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
 [ADDING] baz v0.0.1
@@ -1218,58 +1195,8 @@ fn yanks_in_lockfiles_are_ok_with_new_dep_git() {
 [CHECKING] foo v0.0.1 ([ROOT]/foo)
 [FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
 
-"#]]);
-}
-
-fn yanks_in_lockfiles_are_ok_with_new_dep(expected: impl IntoData) {
-    let p = project()
-        .file(
-            "Cargo.toml",
-            r#"
-                [package]
-                name = "foo"
-                version = "0.0.1"
-                edition = "2015"
-                authors = []
-
-                [dependencies]
-                bar = "*"
-
-                [lints.cargo]
-                default = "allow"
-            "#,
-        )
-        .file("src/main.rs", "fn main() {}")
-        .build();
-
-    Package::new("bar", "0.0.1").publish();
-
-    p.cargo("check").run();
-
-    registry_path().join("3").rm_rf();
-
-    Package::new("bar", "0.0.1").yanked(true).publish();
-    Package::new("baz", "0.0.1").publish();
-
-    p.change_file(
-        "Cargo.toml",
-        r#"
-            [package]
-            name = "foo"
-            version = "0.0.1"
-            edition = "2015"
-            authors = []
-
-            [dependencies]
-            bar = "*"
-            baz = "*"
-
-            [lints.cargo]
-            default = "allow"
-        "#,
-    );
-
-    p.cargo("check").with_stderr_data(expected).run();
+"#]])
+        .run();
 }
 
 #[cargo_test]

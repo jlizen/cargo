@@ -6,7 +6,7 @@ use crate::prelude::*;
 use crate::utils::cargo_process;
 use cargo_test_support::registry::Package;
 use cargo_test_support::{
-    basic_manifest, git, paths, project, publish::validate_crate_contents, str,
+    Project, basic_manifest, git, paths, project, publish::validate_crate_contents, str,
 };
 
 fn pl_manifest(name: &str, version: &str, extra: &str) -> String {
@@ -324,8 +324,7 @@ fn no_warn_workspace_extras() {
         .run();
 }
 
-#[cargo_test]
-fn warn_package_with_yanked() {
+fn project_with_locked_bar() -> Project {
     Package::new("bar", "0.1.0").publish();
     let p = project()
         .file(
@@ -342,6 +341,12 @@ fn warn_package_with_yanked() {
         .file("src/main.rs", "fn main() {}")
         .build();
     p.cargo("generate-lockfile").run();
+    p
+}
+
+#[cargo_test]
+fn warn_package_with_yanked() {
+    let p = project_with_locked_bar();
     Package::new("bar", "0.1.0").yanked(true).publish();
     // Make sure it sticks with the locked (yanked) version.
     Package::new("bar", "0.1.1").publish();
@@ -358,9 +363,8 @@ fn warn_package_with_yanked() {
         .run();
 }
 
-#[cargo_test]
-fn warn_install_with_yanked() {
-    Package::new("bar", "0.1.0").yanked(true).publish();
+fn publish_with_locked_bar(configure: impl FnOnce(&mut Package) -> &mut Package) {
+    configure(&mut Package::new("bar", "0.1.0")).publish();
     Package::new("bar", "0.1.1").publish();
     Package::new("foo", "0.1.0")
         .dep("bar", "0.1")
@@ -382,6 +386,11 @@ dependencies = [
             "#,
         )
         .publish();
+}
+
+#[cargo_test]
+fn warn_install_with_yanked() {
+    publish_with_locked_bar(|p| p.yanked(true));
 
     cargo_process("install --locked foo")
         .with_stderr_data(str![[r#"

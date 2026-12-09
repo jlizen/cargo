@@ -2,7 +2,7 @@
 
 use crate::prelude::*;
 use cargo_test_support::registry::{self, Package};
-use cargo_test_support::{basic_lib_manifest, basic_manifest, git, project, str};
+use cargo_test_support::{Project, basic_lib_manifest, basic_manifest, git, project, str};
 
 #[cargo_test]
 fn minor_update_two_places() {
@@ -1407,11 +1407,10 @@ fn update_precise_git_revisions() {
     assert!(!p.read_lockfile().contains(&tag_commit_id));
 }
 
-#[cargo_test]
-fn precise_yanked() {
+fn precise_update_project(configure: impl FnOnce(&mut Package) -> &mut Package) -> Project {
     Package::new("bar", "0.1.0").publish();
-    Package::new("bar", "0.1.1").yanked(true).publish();
-    let p = project()
+    configure(&mut Package::new("bar", "0.1.1")).publish();
+    project()
         .file(
             "Cargo.toml",
             r#"
@@ -1423,7 +1422,12 @@ fn precise_yanked() {
             "#,
         )
         .file("src/lib.rs", "")
-        .build();
+        .build()
+}
+
+#[cargo_test]
+fn precise_yanked() {
+    let p = precise_update_project(|p| p.yanked(true));
 
     p.cargo("generate-lockfile").run();
 
@@ -1449,21 +1453,7 @@ fn precise_yanked() {
 
 #[cargo_test]
 fn precise_yanked_then_update_all() {
-    Package::new("bar", "0.1.0").publish();
-    Package::new("bar", "0.1.1").yanked(true).publish();
-    let p = project()
-        .file(
-            "Cargo.toml",
-            r#"
-                [package]
-                name = "foo"
-
-                [dependencies]
-                bar = "0.1"
-            "#,
-        )
-        .file("src/lib.rs", "")
-        .build();
+    let p = precise_update_project(|p| p.yanked(true));
 
     p.cargo("generate-lockfile").run();
 

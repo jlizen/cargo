@@ -14,7 +14,7 @@ use cargo_test_support::paths::{self, ReadOnly};
 use cargo_test_support::registry::{
     self, Dependency, Package, RegistryBuilder, Response, TestRegistry, registry_path,
 };
-use cargo_test_support::{Project, basic_manifest, project, str};
+use cargo_test_support::{Execs, Project, basic_manifest, project, str};
 use cargo_test_support::{git, t};
 use cargo_util::paths::remove_dir_all;
 
@@ -919,6 +919,13 @@ fn bar_project(extra_dependencies: &str) -> Project {
         .build()
 }
 
+fn cargo_with_availability(p: &Project, command: &str) -> Execs {
+    let mut cmd = p.cargo(command);
+    cmd.arg("-Zversion-availability")
+        .masquerade_as_nightly_cargo(&["version-availability"]);
+    cmd
+}
+
 fn fresh_resolution_project(configure_latest: impl Fn(&mut Package) -> &mut Package) -> Project {
     let p = bar_project("");
     Package::new("baz", "0.0.1").publish();
@@ -954,6 +961,211 @@ fn yanks_are_not_used_git() {
     let p = fresh_resolution_project(|p| p.yanked(true));
 
     p.cargo("check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_are_not_used_http() {
+    let _server = setup_http();
+    let p = fresh_resolution_project(|p| p.availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_are_not_used_git() {
+    let p = fresh_resolution_project(|p| p.availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unknown_availability_is_not_used_http() {
+    let _server = setup_http();
+    let p = fresh_resolution_project(|p| p.availability("123"));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unknown_availability_is_not_used_git() {
+    let p = fresh_resolution_project(|p| p.availability("123"));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn non_string_availability_is_not_used_http() {
+    let _server = setup_http();
+    let p = fresh_resolution_project(|p| p.availability(123));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn non_string_availability_is_not_used_git() {
+    let p = fresh_resolution_project(|p| p.availability(123));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn explicit_available_is_used_http() {
+    let _server = setup_http();
+    let p = fresh_resolution_project(|p| p.availability(Package::AVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn explicit_available_is_used_git() {
+    let p = fresh_resolution_project(|p| p.availability(Package::AVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.2 (registry `dummy-registry`)
+[CHECKING] baz v0.0.2
+[CHECKING] bar v0.0.2
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_takes_precedence_over_yanked_when_not_used_http() {
+    let _server = setup_http();
+    let p = fresh_resolution_project(|p| p.yanked(true).availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[DOWNLOADING] crates ...
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[DOWNLOADED] ba[..] v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] bar v0.0.1
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_takes_precedence_over_yanked_when_not_used_git() {
+    let p = fresh_resolution_project(|p| p.yanked(true).availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
@@ -1014,9 +1226,73 @@ required by package `bar v0.0.1`
         .run();
 }
 
-fn lock_and_republish_bar(p: &Project, configure: impl FnOnce(&mut Package) -> &mut Package) {
+#[cargo_test]
+fn relying_on_unavailable_is_bad_http() {
+    let _server = setup_http();
+    let p = project_pinned_to_baz(|p| p.availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "generate-lockfile")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn relying_on_unavailable_is_bad_git() {
+    let p = project_pinned_to_baz(|p| p.availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "generate-lockfile")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn using_unavailable_without_z_flag_is_ok_http() {
+    let _server = setup_http();
+    let p = bar_project("");
+    Package::new("bar", "0.0.1")
+        .availability(Package::UNAVAILABLE)
+        .publish();
+
+    p.cargo("generate-lockfile")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn using_unavailable_without_z_flag_is_ok_git() {
+    let p = bar_project("");
+    Package::new("bar", "0.0.1")
+        .availability(Package::UNAVAILABLE)
+        .publish();
+
+    p.cargo("generate-lockfile")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+        .run();
+}
+
+fn lock_and_republish_bar(
+    p: &Project,
+    cargo: fn(&Project, &str) -> Execs,
+    configure: impl FnOnce(&mut Package) -> &mut Package,
+) {
     Package::new("bar", "0.0.1").publish();
-    p.cargo("check").run();
+    cargo(p, "check").run();
 
     // Replace the existing index entry for the locked version.
     registry_path().join("3/b/bar").rm_rf();
@@ -1027,7 +1303,7 @@ fn lock_and_republish_bar(p: &Project, configure: impl FnOnce(&mut Package) -> &
 fn yanks_in_lockfiles_are_ok_http() {
     let _server = setup_http();
     let p = bar_project("");
-    lock_and_republish_bar(&p, |p| p.yanked(true));
+    lock_and_republish_bar(&p, Project::cargo, |p| p.yanked(true));
 
     p.cargo("check")
         .with_stderr_data(str![[r#"
@@ -1052,7 +1328,7 @@ required by package `foo v0.0.1 ([ROOT]/foo)`
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_git() {
     let p = bar_project("");
-    lock_and_republish_bar(&p, |p| p.yanked(true));
+    lock_and_republish_bar(&p, Project::cargo, |p| p.yanked(true));
 
     p.cargo("check")
         .with_stderr_data(str![[r#"
@@ -1074,19 +1350,126 @@ required by package `foo v0.0.1 ([ROOT]/foo)`
         .run();
 }
 
+fn locked_project_with_refreshed_index(
+    configure: impl FnOnce(&mut Package) -> &mut Package,
+) -> Project {
+    let p = bar_project("");
+    lock_and_republish_bar(&p, cargo_with_availability, configure);
+    // Force the next check to see the change to the locked version.
+    paths::cargo_home().join("registry/index").rm_rf();
+    p
+}
+
+#[cargo_test]
+fn unavailable_in_lockfiles_are_bad_http() {
+    let _server = setup_http();
+    let p = locked_project_with_refreshed_index(|p| p.availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+
+    cargo_with_availability(&p, "update")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_in_lockfiles_are_bad_git() {
+    let p = locked_project_with_refreshed_index(|p| p.availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+
+    cargo_with_availability(&p, "update")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_take_precedence_over_yanked_and_is_bad_in_lockfiles_http() {
+    let _server = setup_http();
+    let p =
+        locked_project_with_refreshed_index(|p| p.yanked(true).availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+
+    cargo_with_availability(&p, "update")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is yanked
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_take_precedence_over_yanked_and_is_bad_in_lockfiles_git() {
+    let p =
+        locked_project_with_refreshed_index(|p| p.yanked(true).availability(Package::UNAVAILABLE));
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+
+    cargo_with_availability(&p, "update")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[ERROR] failed to select a version for the requirement `bar = "*"`
+  version 0.0.1 is yanked
+location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+required by package `foo v0.0.1 ([ROOT]/foo)`
+
+"#]])
+        .run();
+}
+
 fn project_with_locked_bar_and_baz(
     configure: impl FnOnce(&mut Package) -> &mut Package,
+    cargo: fn(&Project, &str) -> Execs,
 ) -> Project {
     let p = bar_project(r#"baz = "*""#);
     Package::new("baz", "0.0.1").publish();
-    lock_and_republish_bar(&p, configure);
+    lock_and_republish_bar(&p, cargo, configure);
     p
 }
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_for_other_update_http() {
     let _server = setup_http();
-    let p = project_with_locked_bar_and_baz(|p| p.yanked(true));
+    let p = project_with_locked_bar_and_baz(|p| p.yanked(true), Project::cargo);
 
     p.cargo("check")
         .with_stderr_data(str![[r#"
@@ -1120,7 +1503,7 @@ required by package `foo v0.0.1 ([ROOT]/foo)`
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_for_other_update_git() {
-    let p = project_with_locked_bar_and_baz(|p| p.yanked(true));
+    let p = project_with_locked_bar_and_baz(|p| p.yanked(true), Project::cargo);
 
     p.cargo("check")
         .with_stderr_data(str![[r#"
@@ -1152,9 +1535,79 @@ required by package `foo v0.0.1 ([ROOT]/foo)`
         .run();
 }
 
-fn project_with_new_dependency(configure: impl FnOnce(&mut Package) -> &mut Package) -> Project {
+#[cargo_test]
+fn unavailable_in_lockfiles_are_ok_for_other_update_http() {
+    let _server = setup_http();
+    let p = project_with_locked_bar_and_baz(
+        |p| p.availability(Package::UNAVAILABLE),
+        cargo_with_availability,
+    );
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+
+    Package::new("baz", "0.0.2").publish();
+    cargo_with_availability(&p, "update")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+[UPDATING] baz v0.0.1 -> v0.0.2
+
+"#]])
+        .run();
+
+    cargo_with_availability(&p, "update baz")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_in_lockfiles_are_ok_for_other_update_git() {
+    let p = project_with_locked_bar_and_baz(
+        |p| p.availability(Package::UNAVAILABLE),
+        cargo_with_availability,
+    );
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+
+    Package::new("baz", "0.0.2").publish();
+    cargo_with_availability(&p, "update")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+[UPDATING] baz v0.0.1 -> v0.0.2
+
+"#]])
+        .run();
+
+    cargo_with_availability(&p, "update baz")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+}
+
+fn project_with_new_dependency(
+    configure: impl FnOnce(&mut Package) -> &mut Package,
+    cargo: fn(&Project, &str) -> Execs,
+) -> Project {
     let p = bar_project("");
-    lock_and_republish_bar(&p, configure);
+    lock_and_republish_bar(&p, cargo, configure);
     Package::new("baz", "0.0.1").publish();
     p.change_file("Cargo.toml", &bar_manifest(r#"baz = "*""#));
     p
@@ -1163,7 +1616,7 @@ fn project_with_new_dependency(configure: impl FnOnce(&mut Package) -> &mut Pack
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_with_new_dep_http() {
     let _server = setup_http();
-    let p = project_with_new_dependency(|p| p.yanked(true));
+    let p = project_with_new_dependency(|p| p.yanked(true), Project::cargo);
 
     p.cargo("check")
         .with_stderr_data(str![[r#"
@@ -1182,9 +1635,54 @@ fn yanks_in_lockfiles_are_ok_with_new_dep_http() {
 
 #[cargo_test]
 fn yanks_in_lockfiles_are_ok_with_new_dep_git() {
-    let p = project_with_new_dependency(|p| p.yanked(true));
+    let p = project_with_new_dependency(|p| p.yanked(true), Project::cargo);
 
     p.cargo("check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+[ADDING] baz v0.0.1
+[DOWNLOADING] crates ...
+[DOWNLOADED] baz v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_in_lockfiles_is_not_ok_despite_new_dep_http() {
+    let _server = setup_http();
+    let p = project_with_new_dependency(
+        |p| p.availability(Package::UNAVAILABLE),
+        cargo_with_availability,
+    );
+
+    cargo_with_availability(&p, "check")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+[ADDING] baz v0.0.1
+[DOWNLOADING] crates ...
+[DOWNLOADED] baz v0.0.1 (registry `dummy-registry`)
+[CHECKING] baz v0.0.1
+[CHECKING] foo v0.0.1 ([ROOT]/foo)
+[FINISHED] `dev` profile [unoptimized + full debuginfo] target(s) in [ELAPSED]s
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn unavailable_in_lockfiles_is_not_ok_despite_new_dep_git() {
+    let p = project_with_new_dependency(
+        |p| p.availability(Package::UNAVAILABLE),
+        cargo_with_availability,
+    );
+
+    cargo_with_availability(&p, "check")
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version

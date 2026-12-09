@@ -1452,6 +1452,31 @@ fn precise_yanked() {
 }
 
 #[cargo_test]
+fn precise_unavailable() {
+    let p = precise_update_project(|p| p.availability(Package::UNAVAILABLE));
+
+    p.cargo("generate-lockfile")
+        .arg("-Zversion-availability")
+        .masquerade_as_nightly_cargo(&["version-availability"])
+        .run();
+
+    let lockfile = p.read_lockfile();
+    assert!(lockfile.contains("\nname = \"bar\"\nversion = \"0.1.1\""));
+
+    p.cargo("update --precise 0.1.1 bar")
+        .arg("-Zversion-availability")
+        .masquerade_as_nightly_cargo(&["version-availability"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+
+"#]])
+        .run();
+
+    let lockfile = p.read_lockfile();
+    assert!(lockfile.contains("\nname = \"bar\"\nversion = \"0.1.1\""));
+}
+
+#[cargo_test]
 fn precise_yanked_then_update_all() {
     let p = precise_update_project(|p| p.yanked(true));
 

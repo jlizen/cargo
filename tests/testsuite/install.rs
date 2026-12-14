@@ -2511,14 +2511,14 @@ fn install_unavailable_cargo_package() {
         .availability(Package::UNAVAILABLE)
         .publish();
 
-    // install shows not found instead of unavailable error
     cargo_process("install baz")
         .arg("-Zversion-availability")
         .masquerade_as_nightly_cargo(&["version-availability"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] could not find `baz` in registry `crates-io` with version `*`
+[ERROR] failed to install `baz = "*"` from registry `crates-io`
+  version 0.0.1 is unavailable
 
 "#]])
         .run();
@@ -2543,7 +2543,10 @@ fn install_multiple_unavailable_cargo_package() {
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] could not find `baz` in registry `crates-io` with version `*`
+[ERROR] failed to install `baz = "*"` from registry `crates-io`
+  version 0.0.3 is unavailable
+  version 0.0.2 is unavailable
+  version 0.0.1 is unavailable
 
 "#]])
         .run();
@@ -2556,14 +2559,14 @@ fn install_unavailable_and_yanked_cargo_package() {
         .yanked(true)
         .publish();
 
-    // install shows not found instead of unavailable error
     cargo_process("install baz")
         .arg("-Zversion-availability")
         .masquerade_as_nightly_cargo(&["version-availability"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] could not find `baz` in registry `crates-io` with version `*`
+[ERROR] failed to install `baz = "*"` from registry `crates-io`
+  version 0.0.1 is unavailable
 
 "#]])
         .run();
@@ -2577,7 +2580,6 @@ fn install_older_unavailable_and_newer_yanked_cargo_package() {
 
     Package::new("baz", "0.0.2").yanked(true).publish();
 
-    // Only yanked is shown
     cargo_process("install baz")
         .arg("-Zversion-availability")
         .masquerade_as_nightly_cargo(&["version-availability"])
@@ -2586,6 +2588,7 @@ fn install_older_unavailable_and_newer_yanked_cargo_package() {
 [UPDATING] `dummy-registry` index
 [ERROR] failed to install `baz = "*"` from registry `crates-io`
   version 0.0.2 is yanked
+  version 0.0.1 is unavailable
 
 "#]])
         .run();

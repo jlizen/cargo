@@ -2454,7 +2454,8 @@ fn install_yanked_cargo_package() {
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] cannot install package `baz`, it has been yanked from registry `crates-io`
+[ERROR] failed to install `baz = "=0.0.1"` from registry `crates-io`
+  version 0.0.1 is yanked
 
 "#]])
         .run();
@@ -2467,7 +2468,8 @@ fn install_yanked_only_with_caret_req() {
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] cannot install package `baz`, it has been yanked from registry `crates-io`
+[ERROR] failed to install `baz = "^2"` from registry `crates-io`
+  version 2.0.0 is yanked
 
 "#]])
         .run();
@@ -2480,7 +2482,8 @@ fn install_yanked_only_without_version() {
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] cannot install package `baz`, it has been yanked from registry `crates-io`
+[ERROR] failed to install `baz = "*"` from registry `crates-io`
+  version 0.0.1 is yanked
 
 "#]])
         .run();
@@ -2490,12 +2493,13 @@ fn install_yanked_only_without_version() {
 fn install_multiple_yanked_only_without_version() {
     Package::new("baz", "0.0.1").yanked(true).publish();
     Package::new("baz", "0.0.2").yanked(true).publish();
-    // only one yanked line is shown across multiple versions
     cargo_process("install baz")
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] cannot install package `baz`, it has been yanked from registry `crates-io`
+[ERROR] failed to install `baz = "*"` from registry `crates-io`
+  version 0.0.2 is yanked
+  version 0.0.1 is yanked
 
 "#]])
         .run();
@@ -2580,7 +2584,8 @@ fn install_older_unavailable_and_newer_yanked_cargo_package() {
         .with_status(101)
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
-[ERROR] cannot install package `baz`, it has been yanked from registry `crates-io`
+[ERROR] failed to install `baz = "*"` from registry `crates-io`
+  version 0.0.2 is yanked
 
 "#]])
         .run();

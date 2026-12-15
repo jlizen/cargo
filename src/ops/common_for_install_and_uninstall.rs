@@ -700,7 +700,7 @@ cannot install package `{name} {ver}`, it requires rustc {msrv} or newer, while 
                     source.source_id()
                 );
 
-                for summary in need_diagnostics {
+                for summary in &need_diagnostics {
                     let reason = match summary {
                         IndexSummary::Yanked(_) => "yanked",
                         IndexSummary::Unavailable(_) => "unavailable",
@@ -713,6 +713,20 @@ cannot install package `{name} {ver}`, it requires rustc {msrv} or newer, while 
                         summary.package_id().version(),
                         reason
                     );
+                }
+
+                if source.source_id().is_crates_io() {
+                    // We want to point our note to the newest unavailable version,
+                    // so we go off newest-first sort order
+                    let newest_unavailable = need_diagnostics.iter().find(|s| s.is_unavailable());
+                    if let Some(s) = newest_unavailable {
+                        let name = s.package_id().name();
+                        let version = s.package_id().version();
+                        let _ = write!(
+                            &mut msg,
+                            "\nnote: for more information on {name} {version}, see https://crates.io/crates/{name}/{version}"
+                        );
+                    }
                 }
 
                 bail!(msg)

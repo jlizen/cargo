@@ -2519,6 +2519,7 @@ fn install_unavailable_cargo_package() {
 [UPDATING] `dummy-registry` index
 [ERROR] failed to install `baz = "*"` from registry `crates-io`
   version 0.0.1 is unavailable
+[NOTE] for more information on baz 0.0.1, see https://crates.io/crates/baz/0.0.1
 
 "#]])
         .run();
@@ -2547,6 +2548,7 @@ fn install_multiple_unavailable_cargo_package() {
   version 0.0.3 is unavailable
   version 0.0.2 is unavailable
   version 0.0.1 is unavailable
+[NOTE] for more information on baz 0.0.3, see https://crates.io/crates/baz/0.0.3
 
 "#]])
         .run();
@@ -2567,6 +2569,7 @@ fn install_unavailable_and_yanked_cargo_package() {
 [UPDATING] `dummy-registry` index
 [ERROR] failed to install `baz = "*"` from registry `crates-io`
   version 0.0.1 is unavailable
+[NOTE] for more information on baz 0.0.1, see https://crates.io/crates/baz/0.0.1
 
 "#]])
         .run();
@@ -2589,6 +2592,7 @@ fn install_older_unavailable_and_newer_yanked_cargo_package() {
 [ERROR] failed to install `baz = "*"` from registry `crates-io`
   version 0.0.2 is yanked
   version 0.0.1 is unavailable
+[NOTE] for more information on baz 0.0.1, see https://crates.io/crates/baz/0.0.1
 
 "#]])
         .run();

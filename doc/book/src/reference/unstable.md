@@ -75,7 +75,7 @@ Each new feature described below should explain how to use it.
     * [direct-minimal-versions](#direct-minimal-versions) — Forces the resolver to use the lowest compatible version instead of the highest.
     * [public-dependency](#public-dependency) --- Allows dependencies to be classified as either public or private.
     * [msrv-policy](#msrv-policy) --- MSRV-aware resolver and version selection
-    * [supplementary-shared-source](#supplementary-shared-source) --- Route supplementary prereleases under the primary identity.
+    * [patch-registry-overlay](#patch-registry-overlay) --- Route supplementary prereleases under the primary identity.
     * [prerelease](#prerelease) --- Allows pre-release versions to be selected with `update --precise`
     * [sbom](#sbom) --- Generates SBOM pre-cursor files for compiled artifacts
     * [feature-unification](#feature-unification) --- Enable new feature unification modes in workspaces
@@ -462,7 +462,7 @@ and may either downgrade `my-dependency` back to `0.1.1` or fail with a resoluti
 
 The same pre-release matching also applies when matching `[patch]` entries against dependency requirements.
 
-## supplementary-shared-source
+## patch-registry-overlay
 
 ```toml
 # .cargo/config.toml
@@ -473,7 +473,7 @@ patches = "security"
 registry = "sparse+https://security.example.com/"
 ```
 
-With `-Zsupplementary-shared-source`, `foo = "1.2.3"` can select
+With `-Zpatch-registry-overlay`, `foo = "1.2.3"` can select
 `1.2.4-fix.1` if the provider lists `foo` in `catalog.json`.
 Cargo keeps the primary source in `Cargo.lock` and records the provider in `[metadata]`.
 

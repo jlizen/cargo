@@ -207,17 +207,31 @@ fn offline_and_removal() {
     run(&p, "generate-lockfile --offline");
     assert!(p.read_lockfile().contains(&patch));
     run(&p, "check --frozen");
+    let lock = p.read_lockfile();
+    assert!(lock.contains("supplementary "), "{lock}");
     p.change_file(".cargo/config.toml", "");
-    p.cargo("check --locked -Zsupplementary-build-metadata")
-        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
-        .with_status(101)
-        .with_stderr_data(str![[r#"
-...
-[ERROR] cannot update the lock file [..] because --locked was passed to prevent this
-...
-"#]])
-        .run();
-    run(&p, "check");
+    for command in [
+        "check",
+        "check --locked",
+        "check --offline",
+        "check --frozen",
+    ] {
+        denied(&p, command);
+    }
+    p.change_file(
+        ".cargo/config.toml",
+        r#"
+        [source.crates-io]
+        patches = "other"
+        [source.other]
+        registry = "sparse+https://example.invalid/"
+    "#,
+    );
+    denied(&p, "check");
+    assert_eq!(p.read_lockfile(), lock);
+    p.change_file(".cargo/config.toml", "");
+    run(&p, "update foo");
+    assert!(!p.read_lockfile().contains("supplementary "));
     assert!(p.read_lockfile().contains(&upstream));
 }
 
@@ -235,4 +249,71 @@ fn missing_archive_does_not_silently_fall_back() {
 ...
 "#]])
         .run();
+}
+
+fn denied(p: &Project, command: &str) {
+    p.cargo(&format!("{command} -Zsupplementary-build-metadata"))
+        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]locked supplementary release [..] requires its configured provider [..]
+...
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn install_uses_authorized_published_lock() {
+    let (security, p) = setup();
+    Package::new("foo", "1.2.3")
+        .file("src/lib.rs", r#"pub const ORIGIN: &str = "primary";"#)
+        .publish();
+    Package::new("foo", "1.2.3+ubuntu.1")
+        .file("src/lib.rs", r#"pub const ORIGIN: &str = "provider";"#)
+        .archive_release();
+    prefer("1.2.3+ubuntu.1");
+    run(&p, "generate-lockfile");
+    let lock = p.read_lockfile();
+    assert!(lock.contains("supplementary "), "{lock}");
+    Package::new("consumer", "0.0.0")
+        .dep("foo", "1.2.3")
+        .file("Cargo.lock", &lock)
+        .file(
+            "src/main.rs",
+            r#"fn main() { println!("{}", foo::ORIGIN); }"#,
+        )
+        .publish();
+    Package::new("foo", "1.2.4")
+        .file("src/lib.rs", r#"pub const ORIGIN: &str = "newer";"#)
+        .publish();
+    catalog("{}");
+    p.change_file(".cargo/config.toml", "");
+    let home = cargo_test_support::paths::cargo_home();
+    let config = home.join("config.toml");
+    let original = std::fs::read_to_string(&config).unwrap();
+    let trusted = original.replace(
+        "[source.crates-io]",
+        "[source.crates-io]\npatches = 'security'",
+    );
+    std::fs::write(
+        &config,
+        format!(
+            "{trusted}\n[source.security]\nregistry = '{}'",
+            security.index_url()
+        ),
+    )
+    .unwrap();
+    for opts in ["", "--locked", "--offline", "--frozen"] {
+        run(&p, &format!("install consumer --force --debug {opts}"));
+        let bin = home
+            .join("bin")
+            .join(cargo_test_support::install::exe("consumer"));
+        let output = std::process::Command::new(bin).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "provider");
+    }
+    std::fs::write(config, original).unwrap();
+    denied(&p, "install consumer --force --debug");
+    denied(&p, "install consumer --force --debug --locked");
 }

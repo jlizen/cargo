@@ -13,10 +13,10 @@ fn catalog(data: &str) {
     git::commit(&repo);
 }
 
-fn setup(names: &str) -> (TestRegistry, Project) {
+fn setup() -> (TestRegistry, Project) {
     registry::init();
     let security = RegistryBuilder::new().alternative().build();
-    catalog(names);
+    catalog("{}");
     let p = project()
         .file(
             "Cargo.toml",
@@ -49,7 +49,7 @@ fn setup(names: &str) -> (TestRegistry, Project) {
 
 #[cargo_test]
 fn separate_registry_does_not_participate_by_default() {
-    let (_security, p) = setup("{}");
+    let (_security, p) = setup();
     Package::new("foo", "1.2.3").publish();
     Package::new("foo", "1.2.3+ubuntu.1").archive_release();
     catalog(r#"{"foo":{"1.2.3":"1.2.3+ubuntu.1"}}"#);
@@ -64,7 +64,7 @@ consumer v0.0.0 ([ROOT]/foo)
 
 #[cargo_test]
 fn directory_with_one_distribution_revision() {
-    let (_security, p) = setup("{}");
+    let (_security, p) = setup();
     p.change_file(
         ".cargo/config.toml",
         r#"
@@ -86,7 +86,7 @@ fn directory_with_one_distribution_revision() {
 
 #[cargo_test]
 fn local_registry_with_an_exact_pin() {
-    let (_security, p) = setup("{}");
+    let (_security, p) = setup();
     p.change_file(
         ".cargo/config.toml",
         r#"
@@ -119,7 +119,7 @@ fn prefer(version: &str) {
 
 #[cargo_test]
 fn cold_locked_history_and_explicit_rollback() {
-    let (security, p) = setup("{}");
+    let (security, p) = setup();
     let base = Package::new("foo", "1.2.3").publish();
     let first = Package::new("foo", "1.2.3+ubuntu.1").archive_release();
     prefer("1.2.3+ubuntu.1");
@@ -145,7 +145,7 @@ fn cold_locked_history_and_explicit_rollback() {
 
 #[cargo_test]
 fn keep_upstream_lock_and_prefer_newer_upstream() {
-    let (_security, p) = setup("{}");
+    let (_security, p) = setup();
     let base = Package::new("foo", "1.2.3").publish();
     run(&p, "check");
     let patch = Package::new("foo", "1.2.3+ubuntu.1").archive_release();
@@ -161,22 +161,13 @@ fn keep_upstream_lock_and_prefer_newer_upstream() {
 
 #[cargo_test]
 fn explicit_base_mapping_beats_build_order() {
-    let (_security, p) = setup("{}");
+    let (_security, p) = setup();
     Package::new("foo", "1.2.3+zstd.1.5.5").publish();
     let hash = Package::new("foo", "1.2.3+debian.1.ubuntu.2").archive_release();
     catalog(r#"{"foo":{"1.2.3+zstd.1.5.5":"1.2.3+debian.1.ubuntu.2"}}"#);
+    let manifest = p.read_file("Cargo.toml");
     for req in ["=1.2.3", "~1.2.3", "^1.2.3", "=1.2.3+ubuntu.9"] {
-        p.change_file(
-            "Cargo.toml",
-            &cargo_test_support::basic_manifest("consumer", "1.0.0"),
-        );
-        p.change_file(
-            "Cargo.toml",
-            &format!(
-                "{}\n[dependencies]\nfoo = '{req}'",
-                p.read_file("Cargo.toml")
-            ),
-        );
+        p.change_file("Cargo.toml", &manifest.replace("1.2.3", req));
         run(&p, "generate-lockfile");
         assert!(p.read_lockfile().contains(&hash), "{req}");
     }
@@ -184,7 +175,7 @@ fn explicit_base_mapping_beats_build_order() {
 
 #[cargo_test]
 fn archive_supplies_dependency_graph_and_features() {
-    let (_security, p) = setup("{}");
+    let (_security, p) = setup();
     Package::new("foo", "1.2.3").publish();
     Package::new("bar", "1.0.0").publish();
     Package::new("foo", "1.2.3+ubuntu.1")
@@ -203,4 +194,45 @@ fn archive_supplies_dependency_graph_and_features() {
     assert!(p.read_lockfile().contains("name = \"bar\""));
     catalog("{}");
     run(&p, "check --locked");
+}
+
+#[cargo_test]
+fn offline_and_removal() {
+    let (_security, p) = setup();
+    let upstream = Package::new("foo", "1.2.3").publish();
+    let patch = Package::new("foo", "1.2.3+ubuntu.1").archive_release();
+    prefer("1.2.3+ubuntu.1");
+    run(&p, "check");
+    catalog("{}");
+    run(&p, "generate-lockfile --offline");
+    assert!(p.read_lockfile().contains(&patch));
+    run(&p, "check --frozen");
+    p.change_file(".cargo/config.toml", "");
+    p.cargo("check --locked -Zsupplementary-build-metadata")
+        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[ERROR] cannot update the lock file [..] because --locked was passed to prevent this
+...
+"#]])
+        .run();
+    run(&p, "check");
+    assert!(p.read_lockfile().contains(&upstream));
+}
+
+#[cargo_test]
+fn missing_archive_does_not_silently_fall_back() {
+    let (_security, p) = setup();
+    Package::new("foo", "1.2.3").publish();
+    prefer("1.2.3+ubuntu.1");
+    p.cargo("check -Zsupplementary-build-metadata")
+        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+  missing immutable release metadata for [..]
+...
+"#]])
+        .run();
 }

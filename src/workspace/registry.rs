@@ -19,6 +19,7 @@ use itertools::Itertools;
 use tracing::{debug, trace};
 use url::Url;
 
+use crate::resolver::Resolve;
 use crate::sources::IndexSummary;
 use crate::sources::config::SourceConfigMap;
 use crate::sources::registry::catalog::Supplementary;
@@ -110,6 +111,8 @@ pub struct PackageRegistry<'gctx> {
     /// This is constructed via [`PackageRegistry::register_lock`].
     /// See also [`LockedMap`].
     locked: LockedMap,
+    /// The primary registry for each locked overlay revision.
+    locked_supplements: HashMap<PackageId, SourceId>,
     /// Overlay registries and their catalogs, loaded on demand.
     supplements: HashMap<SourceId, OnceCell<Supplementary<'gctx>>>,
     source_config: SourceConfigMap<'gctx>,
@@ -205,6 +208,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             overrides: RefCell::new(Vec::new()),
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
+            locked_supplements: HashMap::default(),
             supplements: source_config
                 .supplements
                 .values()
@@ -228,6 +232,73 @@ impl<'gctx> PackageRegistry<'gctx> {
             sources.insert(Box::new(registry.source));
         }
         PackageSet::new(package_ids, sources, self.gctx)
+    }
+
+    /// Check that the consumer still authorizes each locked overlay being reused.
+    pub(crate) fn authorize_supplements(
+        &mut self,
+        previous: Option<&Resolve>,
+        keep: &dyn Fn(&PackageId) -> bool,
+    ) -> CargoResult<()> {
+        self.locked_supplements.clear();
+        let Some(previous) = previous else {
+            return Ok(());
+        };
+        if !previous
+            .metadata()
+            .keys()
+            .any(|k| k.starts_with("supplementary "))
+        {
+            return Ok(());
+        }
+        for id in previous.iter().filter(keep) {
+            if let Some(url) = previous
+                .metadata()
+                .get(&format!("supplementary {}", id.to_spec()))
+            {
+                let primary = SourceId::from_url(url)?;
+                anyhow::ensure!(
+                    self.source_config.supplementary(primary) == Some(id.source_id()),
+                    "locked supplementary release `{id}` requires its configured provider for `{primary}`"
+                );
+                self.locked_supplements.insert(id, primary);
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the registry pairing for selected overlays in the lockfile.
+    pub(crate) fn record_supplements(&self, resolved: &mut Resolve) {
+        resolved
+            .metadata_mut()
+            .retain(|k, _| !k.starts_with("supplementary "));
+        if self.supplements.is_empty() {
+            return;
+        }
+        let mut selected = Vec::new();
+        for parent in resolved.iter() {
+            for (id, deps) in resolved.deps_not_replaced(parent) {
+                if !self.supplements.contains_key(&id.source_id()) {
+                    continue;
+                }
+                let primary = self.locked_supplements.get(&id).copied().or_else(|| {
+                    deps.iter().map(Dependency::source_id).find(|p| {
+                        self.source_config.supplementary(*p) == Some(id.source_id())
+                            && !self
+                                .patches_available
+                                .get(p.canonical_url())
+                                .is_some_and(|ids| ids.contains(&id))
+                    })
+                });
+                if let Some(primary) = primary {
+                    selected.push((
+                        format!("supplementary {}", id.to_spec()),
+                        primary.as_url().to_string(),
+                    ));
+                }
+            }
+        }
+        resolved.metadata_mut().extend(selected);
     }
 
     /// Ensures the [`Source`] of the given [`SourceId`] is loaded.
@@ -526,7 +597,7 @@ impl<'gctx> PackageRegistry<'gctx> {
                 *summary = lock(
                     &self.locked,
                     &self.patches_available,
-                    &self.source_config,
+                    &self.locked_supplements,
                     summary.clone(),
                     mode,
                 );
@@ -621,7 +692,7 @@ impl<'gctx> PackageRegistry<'gctx> {
         lock(
             &self.locked,
             &self.patches_available,
-            &self.source_config,
+            &self.locked_supplements,
             summary,
             mode,
         )
@@ -948,7 +1019,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
 fn lock(
     locked: &LockedMap,
     patches: &HashMap<CanonicalUrl, Vec<PackageId>>,
-    sources: &SourceConfigMap<'_>,
+    supplements: &HashMap<PackageId, SourceId>,
     summary: Summary,
     mode: VersionReqMatchMode,
 ) -> Summary {
@@ -1014,9 +1085,7 @@ fn lock(
                 // map, and we see if `id` is contained in the list of patches
                 // for that url. If it is then this lock is still valid,
                 // otherwise the lock is no longer valid.
-                if !id.version().build.is_empty()
-                    && sources.supplementary(dep.source_id()) == Some(id.source_id())
-                {
+                if supplements.get(&id) == Some(&dep.source_id()) {
                     return true;
                 }
                 match patches.get(dep.source_id().canonical_url()) {
@@ -1033,7 +1102,7 @@ fn lock(
                 // we can `lock_to` to get an exact lock on this dependency.
                 // Otherwise we got a lock via `[patch]` so we only lock the
                 // version requirement, not the source.
-                if sources.supplementary(dep.source_id()) == Some(locked.source_id()) {
+                if supplements.get(&locked) == Some(&dep.source_id()) {
                     dep.set_source_id(locked.source_id());
                 }
                 if locked.source_id() == dep.source_id() {
@@ -1058,6 +1127,16 @@ fn lock(
             return dep;
         }
 
+        // Published binaries have a registry root instead of the path root in their lockfile.
+        if let Some((&id, _)) = supplements.iter().find(|(id, primary)| {
+            **primary == dep.source_id()
+                && dep.matches_ignoring_source(**id, VersionReqMatchMode::Default)
+        }) {
+            let mut dep = dep;
+            dep.set_source_id(id.source_id())
+                .lock_to(id, VersionReqMatchMode::Default);
+            return dep;
+        }
         trace!("\tnope, unlocked");
         dep
     })

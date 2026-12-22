@@ -108,8 +108,8 @@ fn local_registry_with_an_exact_pin() {
 }
 
 fn run(p: &Project, command: &str) {
-    p.cargo(&format!("{command} -Zsupplementary-build-metadata"))
-        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+    p.cargo(&format!("{command} -Zpatch-registry-build-metadata"))
+        .masquerade_as_nightly_cargo(&["patch-registry-build-metadata"])
         .run();
 }
 
@@ -248,8 +248,8 @@ fn missing_archive_does_not_silently_fall_back() {
     let (_security, p) = setup();
     Package::new("foo", "1.2.3").publish();
     prefer("1.2.3+ubuntu.1");
-    p.cargo("check -Zsupplementary-build-metadata")
-        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+    p.cargo("check -Zpatch-registry-build-metadata")
+        .masquerade_as_nightly_cargo(&["patch-registry-build-metadata"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -260,8 +260,8 @@ fn missing_archive_does_not_silently_fall_back() {
 }
 
 fn denied(p: &Project, command: &str) {
-    p.cargo(&format!("{command} -Zsupplementary-build-metadata"))
-        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+    p.cargo(&format!("{command} -Zpatch-registry-build-metadata"))
+        .masquerade_as_nightly_cargo(&["patch-registry-build-metadata"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -337,8 +337,8 @@ fn missing_or_corrupt_locked_artifact() {
     run(&p, "generate-lockfile");
     let lock = p.read_lockfile();
     std::fs::remove_file(package.archive_dst()).unwrap();
-    p.cargo("check --locked -Zsupplementary-build-metadata")
-        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+    p.cargo("check --locked -Zpatch-registry-build-metadata")
+        .masquerade_as_nightly_cargo(&["patch-registry-build-metadata"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -347,8 +347,8 @@ fn missing_or_corrupt_locked_artifact() {
 "#]])
         .run();
     std::fs::write(package.archive_dst(), "corrupt").unwrap();
-    p.cargo("check -Zsupplementary-build-metadata")
-        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+    p.cargo("check -Zpatch-registry-build-metadata")
+        .masquerade_as_nightly_cargo(&["patch-registry-build-metadata"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...

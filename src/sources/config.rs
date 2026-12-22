@@ -63,7 +63,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
         if let Some(sources) = sources {
             let mut pair = None;
             for (key, value) in sources {
-                if gctx.cli_unstable().supplementary_build_metadata
+                if gctx.cli_unstable().patch_registry_build_metadata
                     && let Some(target) = &value.patches
                 {
                     anyhow::ensure!(

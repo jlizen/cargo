@@ -64,8 +64,8 @@ consumer v0.0.0 ([ROOT]/foo)
 }
 
 fn run(p: &Project, command: &str) {
-    p.cargo(&format!("{command} -Zsupplementary-shared-source"))
-        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+    p.cargo(&format!("{command} -Zpatch-registry-overlay"))
+        .masquerade_as_nightly_cargo(&["patch-registry-overlay"])
         .run();
 }
 
@@ -199,8 +199,8 @@ fn reject_stable_unrelated_and_colliding_candidates() {
 fn unknown_name_cannot_enter_through_catalog() {
     let (_security, p) = setup(r#"["foo"]"#);
     Package::new("foo", "1.2.4-fix").alternative(true).publish();
-    p.cargo("check -Zsupplementary-shared-source")
-        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+    p.cargo("check -Zpatch-registry-overlay")
+        .masquerade_as_nightly_cargo(&["patch-registry-overlay"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -228,8 +228,8 @@ fn explicit_patch_wins_without_catalog_lookup() {
 }
 
 fn denied(p: &Project, command: &str) {
-    p.cargo(&format!("{command} -Zsupplementary-shared-source"))
-        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+    p.cargo(&format!("{command} -Zpatch-registry-overlay"))
+        .masquerade_as_nightly_cargo(&["patch-registry-overlay"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -306,8 +306,8 @@ fn missing_or_corrupt_locked_artifact() {
     run(&p, "generate-lockfile");
     let lock = p.read_lockfile();
     std::fs::remove_file(package.archive_dst()).unwrap();
-    p.cargo("check --locked -Zsupplementary-shared-source")
-        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+    p.cargo("check --locked -Zpatch-registry-overlay")
+        .masquerade_as_nightly_cargo(&["patch-registry-overlay"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -316,8 +316,8 @@ fn missing_or_corrupt_locked_artifact() {
 "#]])
         .run();
     std::fs::write(package.archive_dst(), "corrupt").unwrap();
-    p.cargo("check -Zsupplementary-shared-source")
-        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+    p.cargo("check -Zpatch-registry-overlay")
+        .masquerade_as_nightly_cargo(&["patch-registry-overlay"])
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
@@ -385,8 +385,8 @@ fn primary_and_provider_builds_do_not_share_outputs() {
         "src/main.rs",
         r#"fn main() { println!("{}", foo::ORIGIN); }"#,
     );
-    p.cargo("run --quiet -Zsupplementary-shared-source")
-        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+    p.cargo("run --quiet -Zpatch-registry-overlay")
+        .masquerade_as_nightly_cargo(&["patch-registry-overlay"])
         .with_stdout_data("provider\n")
         .run();
     Package::new("foo", "1.2.4-fix.1")

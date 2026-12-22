@@ -534,7 +534,7 @@ pub fn resolve_with_previous<'gctx>(
     if let Some(previous) = previous {
         resolved.merge_from(previous)?;
     }
-    registry.record_supplements(&mut resolved);
+    registry.record_supplements(&mut resolved, previous);
     let gctx = ws.gctx();
     let mut deferred = gctx.deferred_global_last_use()?;
     deferred.save_no_error(gctx);

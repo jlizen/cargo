@@ -208,8 +208,16 @@ fn offline_and_removal() {
     assert!(p.read_lockfile().contains(&patch));
     run(&p, "check --frozen");
     let lock = p.read_lockfile();
-    assert!(lock.contains("supplementary "), "{lock}");
+    assert!(lock.contains("cargo-supplementary-v1 "), "{lock}");
     p.change_file(".cargo/config.toml", "");
+    p.cargo("check")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]locked supplementary release [..] requires its configured provider [..]
+...
+"#]])
+        .run();
     for command in [
         "check",
         "check --locked",
@@ -231,7 +239,7 @@ fn offline_and_removal() {
     assert_eq!(p.read_lockfile(), lock);
     p.change_file(".cargo/config.toml", "");
     run(&p, "update foo");
-    assert!(!p.read_lockfile().contains("supplementary "));
+    assert!(!p.read_lockfile().contains("cargo-supplementary-v1 "));
     assert!(p.read_lockfile().contains(&upstream));
 }
 
@@ -275,7 +283,7 @@ fn install_uses_authorized_published_lock() {
     prefer("1.2.3+ubuntu.1");
     run(&p, "generate-lockfile");
     let lock = p.read_lockfile();
-    assert!(lock.contains("supplementary "), "{lock}");
+    assert!(lock.contains("cargo-supplementary-v1 "), "{lock}");
     Package::new("consumer", "0.0.0")
         .dep("foo", "1.2.3")
         .file("Cargo.lock", &lock)
@@ -314,8 +322,9 @@ fn install_uses_authorized_published_lock() {
         assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "provider");
     }
     std::fs::write(config, original).unwrap();
-    denied(&p, "install consumer --force --debug");
-    denied(&p, "install consumer --force --debug --locked");
+    for opts in ["", "--locked", "--offline", "--frozen"] {
+        denied(&p, &format!("install consumer --force --debug {opts}"));
+    }
 }
 
 #[cargo_test]
@@ -348,4 +357,29 @@ fn missing_or_corrupt_locked_artifact() {
 "#]])
         .run();
     assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
+fn unmarked_alternative_registry_remains_ordinary() {
+    let (_security, p) = setup();
+    Package::new("foo", "1.2.3+native")
+        .alternative(true)
+        .publish();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace(
+            "foo = \"1.2.3\"",
+            r#"foo = { version = "1.2.3", registry = "alternative" }"#,
+        ),
+    );
+    run(&p, "check");
+    let lock = p.read_lockfile();
+    assert!(!lock.contains("cargo-supplementary-v1 "));
+    p.change_file(
+        "Cargo.lock",
+        &(lock + "\n[metadata]\n\"supplementary unrelated\" = \"other-tool\"\n"),
+    );
+    run(&p, "check --locked");
+    p.change_file(".cargo/config.toml", "");
+    p.cargo("check --locked").run();
 }

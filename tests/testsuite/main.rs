@@ -192,6 +192,7 @@ mod shell_quoting;
 mod source_replacement;
 mod ssh;
 mod standard_lib;
+mod supplementary_shared_source;
 mod test;
 mod timings;
 mod tool_paths;

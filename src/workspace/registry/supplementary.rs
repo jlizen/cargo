@@ -51,15 +51,12 @@ impl<'gctx> PackageRegistry<'gctx> {
         for (_, key) in previous.into_iter().flat_map(Self::marked) {
             resolved.metadata_mut().remove(&key);
         }
-        if self.supplements.is_empty() {
+        if self.supplement.get().is_none() && self.locked_supplements.is_empty() {
             return;
         }
         let mut selected = Vec::new();
         for parent in resolved.iter() {
             for (id, deps) in resolved.deps_not_replaced(parent) {
-                if !self.supplements.contains_key(&id.source_id()) {
-                    continue;
-                }
                 let primary = self.locked_supplements.get(&id).copied().or_else(|| {
                     deps.iter().map(Dependency::source_id).find(|p| {
                         self.source_config.supplementary(*p) == Some(id.source_id())
@@ -81,7 +78,8 @@ impl<'gctx> PackageRegistry<'gctx> {
     }
 
     fn supplementary(&self, id: SourceId) -> CargoResult<&Supplementary<'gctx>> {
-        self.supplements[&id].try_borrow_with(|| Supplementary::new(id, self.gctx))
+        self.supplement
+            .try_borrow_with(|| Supplementary::new(id, self.gctx))
     }
 
     pub(super) async fn archived(

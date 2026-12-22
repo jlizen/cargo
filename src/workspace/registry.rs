@@ -9,7 +9,7 @@
 //! The former is just one kind of source,
 //! while the latter involves operations on the registry Web API.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 
 use anyhow::Context as _;
 use cargo_util::collections::{HashMap, HashSet};
@@ -21,13 +21,14 @@ use url::Url;
 
 use crate::sources::IndexSummary;
 use crate::sources::config::SourceConfigMap;
+use crate::sources::registry::catalog::Supplementary;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::sources::source::SourceMap;
-use crate::util::VersionReqMatchMode;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
 use crate::util::{CanonicalUrl, GlobalContext};
+use crate::util::{OnceExt, VersionReqMatchMode};
 use crate::workspace::{Dependency, PackageId, PackageSet, Patch, SourceId, Summary};
 
 /// An abstraction provides a set of methods for querying source information
@@ -109,6 +110,7 @@ pub struct PackageRegistry<'gctx> {
     /// This is constructed via [`PackageRegistry::register_lock`].
     /// See also [`LockedMap`].
     locked: LockedMap,
+    supplements: HashMap<SourceId, OnceCell<Supplementary<'gctx>>>,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -202,6 +204,11 @@ impl<'gctx> PackageRegistry<'gctx> {
             overrides: RefCell::new(Vec::new()),
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
+            supplements: source_config
+                .supplements
+                .values()
+                .map(|&id| (id, OnceCell::new()))
+                .collect(),
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -211,7 +218,13 @@ impl<'gctx> PackageRegistry<'gctx> {
 
     pub fn get(self, package_ids: &[PackageId]) -> CargoResult<PackageSet<'gctx>> {
         trace!("getting packages; sources={}", self.sources.borrow().len());
-        PackageSet::new(package_ids, self.sources.into_inner(), self.gctx)
+        let mut sources = self.sources.into_inner();
+        for (_, cell) in self.supplements {
+            if let Some(registry) = cell.into_inner() {
+                sources.insert(Box::new(registry.source));
+            }
+        }
+        PackageSet::new(package_ids, sources, self.gctx)
     }
 
     /// Ensures the [`Source`] of the given [`SourceId`] is loaded.
@@ -507,7 +520,13 @@ impl<'gctx> PackageRegistry<'gctx> {
         for summaries in self.patches.values_mut() {
             for summary in summaries {
                 debug!("locking patch {:?}", summary);
-                *summary = lock(&self.locked, &self.patches_available, summary.clone(), mode);
+                *summary = lock(
+                    &self.locked,
+                    &self.patches_available,
+                    &self.source_config,
+                    summary.clone(),
+                    mode,
+                );
             }
         }
         self.patches_locked = true;
@@ -596,7 +615,78 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn lock(&self, summary: Summary) -> Summary {
         assert!(self.patches_locked);
         let mode = self.gctx.version_req_match_mode();
-        lock(&self.locked, &self.patches_available, summary, mode)
+        lock(
+            &self.locked,
+            &self.patches_available,
+            &self.source_config,
+            summary,
+            mode,
+        )
+    }
+
+    fn supplementary(&self, id: SourceId) -> CargoResult<&Supplementary<'gctx>> {
+        self.supplements[&id].try_borrow_with(|| Supplementary::new(id, self.gctx))
+    }
+
+    async fn revisions(
+        &self,
+        id: SourceId,
+        dep: &Dependency,
+        primary: &dyn Source,
+        f: &mut dyn FnMut(IndexSummary),
+    ) -> CargoResult<()> {
+        let name = dep.package_name();
+        let precise = self.source_ids.borrow().get(&id).and_then(|(loaded, _)| {
+            loaded
+                .precise_registry_version(&name)
+                .map(|(from, to)| (from.clone(), to.clone()))
+        });
+        let registry = self.supplementary(id)?;
+        for entry in primary.query_vec(dep, QueryKind::Exact).await? {
+            let base = entry.package_id();
+            let version = base.version();
+            if !matches!(entry, IndexSummary::Candidate(_)) {
+                f(entry.map_summary(|s| self.lock(s)));
+                continue;
+            }
+            let revision = if let Some((from, to)) = &precise {
+                if dep
+                    .version_req()
+                    .matches(from, VersionReqMatchMode::Default)
+                {
+                    if !version.cmp_precedence(to).is_eq() {
+                        continue;
+                    }
+                    (to != version && !to.build.is_empty()).then(|| to.clone())
+                } else {
+                    None
+                }
+            } else {
+                registry.preferred(base).await?
+            };
+            let result = if let Some(revision) = revision {
+                anyhow::ensure!(
+                    !revision.build.is_empty()
+                        && revision != *version
+                        && revision.cmp_precedence(version).is_eq(),
+                    "invalid supplementary revision {revision} for {base}"
+                );
+                let release = registry.release(name, &revision).await?;
+                if let IndexSummary::Candidate(s) = &release {
+                    anyhow::ensure!(
+                        s.dependencies()
+                            .iter()
+                            .all(|d| d.source_id() == dep.source_id()),
+                        "archived dependencies must name the primary registry"
+                    );
+                }
+                release
+            } else {
+                entry
+            };
+            f(result.map_summary(|s| self.lock(s)));
+        }
+        Ok(())
     }
 
     fn warn_bad_override(
@@ -712,6 +802,21 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             );
         }
 
+        if kind == QueryKind::Exact
+            && dep.is_locked()
+            && self.supplements.contains_key(&dep.source_id())
+        {
+            let registry = self.supplementary(dep.source_id())?;
+            let entry = registry
+                .release(
+                    dep.package_name(),
+                    dep.version_req().locked_version().unwrap(),
+                )
+                .await?;
+            f(entry.map_summary(|s| self.lock(s)));
+            return Ok(());
+        }
+
         // Ensure the requested source_id is loaded
         self.ensure_loaded(dep.source_id(), Kind::Normal)
             .with_context(|| {
@@ -759,9 +864,18 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                 // This means that if our `summary` in this loop has the same
                 // version as something in `patches` that we've already selected,
                 // then we skip this `summary`.
-                let locked = &self.locked;
-                let all_patches = &self.patches_available;
-                let mode = self.gctx.version_req_match_mode();
+                if kind == QueryKind::Exact
+                    && !dep.is_locked()
+                    && patches.is_empty()
+                    && let Some(id) = self.source_config.supplementary(dep.source_id())
+                    && id != source.replaced_source_id()
+                    && source
+                        .source_id()
+                        .precise_registry_version(&dep.package_name())
+                        .is_none()
+                {
+                    return self.revisions(id, dep, &*source, f).await;
+                }
                 let callback = &mut |summary: IndexSummary| {
                     for patch in patches.iter() {
                         let patch = patch.package_id().version();
@@ -769,9 +883,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                             return;
                         }
                     }
-                    let summary =
-                        summary.map_summary(|summary| lock(locked, all_patches, summary, mode));
-                    f(summary)
+                    f(summary.map_summary(|summary| self.lock(summary)))
                 };
                 return query_with_context(&*source, dep, kind, callback).await;
             }
@@ -831,6 +943,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
 fn lock(
     locked: &LockedMap,
     patches: &HashMap<CanonicalUrl, Vec<PackageId>>,
+    sources: &SourceConfigMap<'_>,
     summary: Summary,
     mode: VersionReqMatchMode,
 ) -> Summary {
@@ -896,6 +1009,11 @@ fn lock(
                 // map, and we see if `id` is contained in the list of patches
                 // for that url. If it is then this lock is still valid,
                 // otherwise the lock is no longer valid.
+                if !id.version().build.is_empty()
+                    && sources.supplementary(dep.source_id()) == Some(id.source_id())
+                {
+                    return true;
+                }
                 match patches.get(dep.source_id().canonical_url()) {
                     Some(list) => list.contains(&id),
                     None => false,
@@ -910,6 +1028,9 @@ fn lock(
                 // we can `lock_to` to get an exact lock on this dependency.
                 // Otherwise we got a lock via `[patch]` so we only lock the
                 // version requirement, not the source.
+                if sources.supplementary(dep.source_id()) == Some(locked.source_id()) {
+                    dep.set_source_id(locked.source_id());
+                }
                 if locked.source_id() == dep.source_id() {
                     dep.lock_to(locked, mode);
                 } else {

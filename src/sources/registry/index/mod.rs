@@ -69,6 +69,7 @@ const INDEX_V_MAX: u32 = 2;
 /// [`GitRegistry`]: super::git_remote::GitRegistry
 /// [`HttpRegistry`]: super::http_remote::HttpRegistry
 pub struct RegistryIndex<'gctx> {
+    pub(super) archived: RefCell<HashMap<PackageId, String>>,
     source_id: SourceId,
     /// Root directory of the index for the registry.
     path: Filesystem,
@@ -265,6 +266,7 @@ impl<'gctx> RegistryIndex<'gctx> {
         gctx: &'gctx GlobalContext,
     ) -> RegistryIndex<'gctx> {
         RegistryIndex {
+            archived: RefCell::default(),
             source_id,
             path: path.clone(),
             summaries_cache: RefCell::new(HashMap::default()),
@@ -278,6 +280,9 @@ impl<'gctx> RegistryIndex<'gctx> {
     /// checking the integrity of a downloaded package matching the checksum in
     /// the index file, aka [`IndexSummary`].
     pub async fn hash(&self, pkg: PackageId, load: &dyn RegistryData) -> CargoResult<String> {
+        if let Some(hash) = self.archived.borrow().get(&pkg) {
+            return Ok(hash.clone());
+        }
         let req = OptVersionReq::lock_to_exact(pkg.version());
         let mut summary = self.summaries(pkg.name(), &req, load).await?;
         Ok(summary
@@ -703,7 +708,7 @@ impl IndexSummary {
     ///
     /// The `line` provided is expected to be valid JSON. It is supposed to be
     /// a [`IndexPackage`].
-    fn parse(
+    pub(super) fn parse(
         line: &[u8],
         source_id: SourceId,
         cli_unstable: &CliUnstable,

@@ -917,6 +917,7 @@ unstable_cli_options!(
     separate_nightlies: bool,
     shared_object_storage: bool = ("Enable shared object storage"),
     skip_rustdoc_fingerprint: bool,
+    supplementary_build_metadata: bool = ("Select build revisions from a supplementary registry"),
     target_applies_to_host: bool = ("Enable the `target-applies-to-host` key in the .cargo/config.toml file"),
     term_graphics: bool = ("Enable the `term.graphics` key in the .cargo/config.toml file"),
     unstable_options: bool = ("Allow the usage of unstable options"),
@@ -1479,6 +1480,9 @@ impl CliUnstable {
             "checksum-freshness" => self.checksum_freshness = parse_empty(k, v)?,
             "skip-rustdoc-fingerprint" => self.skip_rustdoc_fingerprint = parse_empty(k, v)?,
             "script" => self.script = parse_empty(k, v)?,
+            "supplementary-build-metadata" => {
+                self.supplementary_build_metadata = parse_empty(k, v)?
+            }
             "target-applies-to-host" => self.target_applies_to_host = parse_empty(k, v)?,
             "panic-immediate-abort" => self.panic_immediate_abort = parse_empty(k, v)?,
             "term-graphics" => self.term_graphics = parse_empty(k, v)?,

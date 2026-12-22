@@ -315,6 +315,7 @@ pub struct SourceConfigDef {
     pub registry: OptValue<String>,
     /// A local registry source.
     pub local_registry: Option<ConfigRootRelativePath>,
+    pub patches: Option<String>,
     /// A git source. Value is a URL.
     pub git: OptValue<String>,
     /// The git branch.

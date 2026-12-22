@@ -29,6 +29,7 @@ pub struct SourceConfigMap<'gctx> {
     id2name: HashMap<SourceId, String>,
     /// Mapping of sources to local registries that will be overlaid on them.
     overlays: HashMap<SourceId, SourceId>,
+    pub(crate) supplements: HashMap<String, SourceId>,
     gctx: &'gctx GlobalContext,
 }
 
@@ -60,8 +61,27 @@ impl<'gctx> SourceConfigMap<'gctx> {
         let mut base = SourceConfigMap::empty(gctx)?;
         let sources: Option<HashMap<String, SourceConfigDef>> = gctx.get(["source"])?;
         if let Some(sources) = sources {
-            for (key, value) in sources.into_iter() {
+            let mut pairs = Vec::new();
+            for (key, value) in sources {
+                if gctx.cli_unstable().supplementary_build_metadata
+                    && let Some(target) = &value.patches
+                {
+                    pairs.push((key.clone(), target.clone()));
+                }
                 base.add_config(key, value)?;
+            }
+            for (primary, target) in &pairs {
+                let source = base.cfgs.get(target).with_context(|| {
+                    format!("unknown supplementary source `{target}` for `source.{primary}`")
+                })?;
+                if !base.cfgs[primary].id.is_remote_registry()
+                    || !source.id.is_remote_registry()
+                    || source.replace_with.is_some()
+                    || pairs.iter().any(|(name, _)| name == target)
+                {
+                    bail!("expected a separate, direct registry for `source.{primary}.patches`");
+                }
+                base.supplements.insert(primary.clone(), source.id);
             }
         }
 
@@ -86,6 +106,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
             cfgs: HashMap::default(),
             id2name: HashMap::default(),
             overlays: HashMap::default(),
+            supplements: HashMap::default(),
             gctx,
         };
         base.add(
@@ -119,6 +140,10 @@ impl<'gctx> SourceConfigMap<'gctx> {
     /// Returns the [`GlobalContext`] this source config map is associated with.
     pub fn gctx(&self) -> &'gctx GlobalContext {
         self.gctx
+    }
+
+    pub(crate) fn supplementary(&self, id: SourceId) -> Option<SourceId> {
+        self.supplements.get(self.id2name.get(&id)?).copied()
     }
 
     /// Gets the [`Source`] for a given [`SourceId`].

@@ -900,6 +900,7 @@ unstable_cli_options!(
     no_index_update: bool = ("Do not update the registry index even if the cache is outdated"),
     panic_abort_tests: bool = ("Enable support to run tests with -Cpanic=abort"),
     panic_immediate_abort: bool = ("Enable setting `panic = \"immediate-abort\"` in profiles"),
+    patch_registry_build_metadata: bool = ("Resolve build metadata revisions from a patch registry"),
     prerelease: bool = ("Allow selecting pre-release versions with `update --precise`"),
     profile_hint_mostly_unused: bool = ("Enable the `hint-mostly-unused` setting in profiles to mark a crate as mostly unused."),
     profile_rustflags: bool = ("Enable the `rustflags` option in profiles in .cargo/config.toml file"),
@@ -917,7 +918,6 @@ unstable_cli_options!(
     separate_nightlies: bool,
     shared_object_storage: bool = ("Enable shared object storage"),
     skip_rustdoc_fingerprint: bool,
-    supplementary_build_metadata: bool = ("Select build revisions from a supplementary registry"),
     target_applies_to_host: bool = ("Enable the `target-applies-to-host` key in the .cargo/config.toml file"),
     term_graphics: bool = ("Enable the `term.graphics` key in the .cargo/config.toml file"),
     unstable_options: bool = ("Allow the usage of unstable options"),
@@ -1462,6 +1462,9 @@ impl CliUnstable {
             "mtime-on-use" => self.mtime_on_use = parse_empty(k, v)?,
             "no-index-update" => self.no_index_update = parse_empty(k, v)?,
             "panic-abort-tests" => self.panic_abort_tests = parse_empty(k, v)?,
+            "patch-registry-build-metadata" => {
+                self.patch_registry_build_metadata = parse_empty(k, v)?
+            }
             "prerelease" => self.prerelease = parse_empty(k, v)?,
             "public-dependency" => self.public_dependency = parse_empty(k, v)?,
             "profile-hint-mostly-unused" => self.profile_hint_mostly_unused = parse_empty(k, v)?,
@@ -1480,9 +1483,6 @@ impl CliUnstable {
             "checksum-freshness" => self.checksum_freshness = parse_empty(k, v)?,
             "skip-rustdoc-fingerprint" => self.skip_rustdoc_fingerprint = parse_empty(k, v)?,
             "script" => self.script = parse_empty(k, v)?,
-            "supplementary-build-metadata" => {
-                self.supplementary_build_metadata = parse_empty(k, v)?
-            }
             "target-applies-to-host" => self.target_applies_to_host = parse_empty(k, v)?,
             "panic-immediate-abort" => self.panic_immediate_abort = parse_empty(k, v)?,
             "term-graphics" => self.term_graphics = parse_empty(k, v)?,

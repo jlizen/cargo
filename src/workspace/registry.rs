@@ -241,33 +241,38 @@ impl<'gctx> PackageRegistry<'gctx> {
         let Some(previous) = previous else {
             return Ok(());
         };
-        if !previous
-            .metadata()
-            .keys()
-            .any(|k| k.starts_with("supplementary "))
-        {
-            return Ok(());
-        }
-        for id in previous.iter().filter(keep) {
-            if let Some(url) = previous
-                .metadata()
-                .get(&format!("supplementary {}", id.to_spec()))
-            {
-                let primary = SourceId::from_url(url)?;
-                anyhow::ensure!(
-                    self.source_config.supplementary(primary) == Some(id.source_id()),
-                    "locked supplementary release `{id}` requires its configured provider for `{primary}`"
-                );
-                self.locked_supplements.insert(id, primary);
-            }
+        for (id, key) in Self::marked(previous).filter(|(id, _)| keep(id)) {
+            let primary = SourceId::from_url(&previous.metadata()[&key])?;
+            anyhow::ensure!(
+                !id.version().build.is_empty()
+                    && self.source_config.supplementary(primary) == Some(id.source_id()),
+                "locked supplementary release `{id}` requires its configured provider for `{primary}`"
+            );
+            self.locked_supplements.insert(id, primary);
         }
         Ok(())
     }
 
-    pub(crate) fn record_supplements(&self, resolved: &mut Resolve) {
-        resolved
-            .metadata_mut()
-            .retain(|k, _| !k.starts_with("supplementary "));
+    fn marked(resolve: &Resolve) -> impl Iterator<Item = (PackageId, String)> + '_ {
+        let metadata = resolve.metadata();
+        let present = metadata
+            .keys()
+            .any(|k| k.starts_with("cargo-supplementary-v1 "));
+        present
+            .then_some(resolve)
+            .into_iter()
+            .flat_map(Resolve::iter)
+            .filter(|id| id.source_id().is_remote_registry())
+            .filter_map(|id| {
+                let key = format!("cargo-supplementary-v1 {}", id.to_spec());
+                metadata.contains_key(&key).then_some((id, key))
+            })
+    }
+
+    pub(crate) fn record_supplements(&self, resolved: &mut Resolve, previous: Option<&Resolve>) {
+        for (_, key) in previous.into_iter().flat_map(Self::marked) {
+            resolved.metadata_mut().remove(&key);
+        }
         if self.supplements.is_empty() {
             return;
         }
@@ -288,7 +293,7 @@ impl<'gctx> PackageRegistry<'gctx> {
                 });
                 if let Some(primary) = primary {
                     selected.push((
-                        format!("supplementary {}", id.to_spec()),
+                        format!("cargo-supplementary-v1 {}", id.to_spec()),
                         primary.as_url().to_string(),
                     ));
                 }
@@ -879,7 +884,11 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
         if kind == QueryKind::Exact
             && let Some(version) = dep.version_req().locked_version()
             && !version.build.is_empty()
-            && self.supplements.contains_key(&dep.source_id())
+            && self.locked_supplements.contains_key(&PackageId::new(
+                dep.package_name(),
+                version.clone(),
+                dep.source_id(),
+            ))
         {
             f(self
                 .archived(dep.source_id(), dep.package_name(), version)

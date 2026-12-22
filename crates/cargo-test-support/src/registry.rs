@@ -1315,6 +1315,15 @@ impl Package {
     ///
     /// Returns the checksum for the package.
     pub fn publish(&self) -> String {
+        self.publish_inner(false)
+    }
+
+    pub fn archive_release(&mut self) -> String {
+        self.alternative(true);
+        self.publish_inner(true)
+    }
+
+    fn publish_inner(&self, archive: bool) -> String {
         self.make_archive();
 
         // Figure out what we're going to write into the index.
@@ -1388,7 +1397,15 @@ impl Package {
             registry_path()
         };
 
-        write_to_index(&registry_path, &self.name, line, self.local);
+        if archive {
+            let dir = registry_path.join("releases").join(&self.name);
+            t!(fs::create_dir_all(&dir));
+            let file = dir.join(format!("{}.json", self.vers));
+            assert!(!file.exists());
+            t!(fs::write(file, line));
+        } else {
+            write_to_index(&registry_path, &self.name, line, self.local);
+        }
 
         cksum
     }

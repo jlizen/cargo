@@ -9,6 +9,8 @@ use crate::util::interning::InternedString;
 use crate::util::{CargoResult, OnceExt, VersionReqMatchMode};
 use crate::workspace::{Dependency, PackageId, SourceId};
 
+const PREFIX: &str = "cargo-supplementary-v1 ";
+
 impl<'gctx> PackageRegistry<'gctx> {
     pub(crate) fn authorize_supplements(
         &mut self,
@@ -33,16 +35,14 @@ impl<'gctx> PackageRegistry<'gctx> {
 
     fn marked(resolve: &Resolve) -> impl Iterator<Item = (PackageId, String)> + '_ {
         let metadata = resolve.metadata();
-        let present = metadata
-            .keys()
-            .any(|k| k.starts_with("cargo-supplementary-v1 "));
+        let present = metadata.keys().any(|key| key.starts_with(PREFIX));
         present
-            .then_some(resolve)
+            .then(|| resolve.iter())
             .into_iter()
-            .flat_map(Resolve::iter)
+            .flatten()
             .filter(|id| id.source_id().is_remote_registry())
             .filter_map(|id| {
-                let key = format!("cargo-supplementary-v1 {}", id.to_spec());
+                let key = format!("{PREFIX}{}", id.to_spec());
                 metadata.contains_key(&key).then_some((id, key))
             })
     }
@@ -54,27 +54,25 @@ impl<'gctx> PackageRegistry<'gctx> {
         if self.supplement.get().is_none() && self.locked_supplements.is_empty() {
             return;
         }
-        let mut selected = Vec::new();
-        for parent in resolved.iter() {
-            for (id, deps) in resolved.deps_not_replaced(parent) {
-                let primary = self.locked_supplements.get(&id).copied().or_else(|| {
-                    deps.iter().map(Dependency::source_id).find(|p| {
-                        self.source_config.supplementary(*p) == Some(id.source_id())
-                            && !self
-                                .patches_available
-                                .get(p.canonical_url())
-                                .is_some_and(|ids| ids.contains(&id))
-                    })
-                });
-                if let Some(primary) = primary {
-                    selected.push((
-                        format!("cargo-supplementary-v1 {}", id.to_spec()),
-                        primary.as_url().to_string(),
-                    ));
-                }
+        let mut selected = self.locked_supplements.clone();
+        selected.retain(|id, _| resolved.contains(id));
+        for (id, deps) in resolved.iter().flat_map(|p| resolved.deps_not_replaced(p)) {
+            if let Some(primary) = deps.iter().map(Dependency::source_id).find(|p| {
+                self.source_config.supplementary(*p) == Some(id.source_id())
+                    && !self
+                        .patches_available
+                        .get(p.canonical_url())
+                        .is_some_and(|ids| ids.contains(&id))
+            }) {
+                selected.entry(id).or_insert(primary);
             }
         }
-        resolved.metadata_mut().extend(selected);
+        for (id, primary) in selected {
+            resolved.metadata_mut().insert(
+                format!("{PREFIX}{}", id.to_spec()),
+                primary.as_url().to_string(),
+            );
+        }
     }
 
     fn supplementary(&self, id: SourceId) -> CargoResult<&Supplementary<'gctx>> {

@@ -403,6 +403,10 @@ unable to verify that `{0}` is the same as when the lockfile was generated
         self.checksums.insert(pkg_id, Some(checksum));
     }
 
+    pub(crate) fn metadata_mut(&mut self) -> &mut TomlLockfileMetadata {
+        &mut self.metadata
+    }
+
     pub fn metadata(&self) -> &TomlLockfileMetadata {
         &self.metadata
     }

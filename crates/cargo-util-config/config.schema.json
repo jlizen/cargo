@@ -1630,6 +1630,13 @@
             }
           ]
         },
+        "patches": {
+          "description": "The name of the overlay registry for this source.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "git": {
           "description": "A git source. Value is a URL.",
           "anyOf": [

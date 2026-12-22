@@ -398,6 +398,7 @@ pub enum MaybeLock {
     },
 }
 
+pub(crate) mod catalog;
 mod download;
 mod http_remote;
 pub(crate) mod index;

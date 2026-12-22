@@ -29,8 +29,8 @@ pub struct SourceConfigMap<'gctx> {
     id2name: HashMap<SourceId, String>,
     /// Mapping of sources to local registries that will be overlaid on them.
     overlays: HashMap<SourceId, SourceId>,
-    /// Overlay registry IDs keyed by primary source name.
-    pub(crate) supplements: HashMap<String, SourceId>,
+    /// The primary source name and the ID of its overlay registry.
+    supplement: Option<(String, SourceId)>,
     gctx: &'gctx GlobalContext,
 }
 
@@ -62,27 +62,32 @@ impl<'gctx> SourceConfigMap<'gctx> {
         let mut base = SourceConfigMap::empty(gctx)?;
         let sources: Option<HashMap<String, SourceConfigDef>> = gctx.get(["source"])?;
         if let Some(sources) = sources {
-            let mut pairs = Vec::new();
+            let mut pair = None;
             for (key, value) in sources {
                 if gctx.cli_unstable().supplementary_build_metadata
                     && let Some(target) = &value.patches
                 {
-                    pairs.push((key.clone(), target.clone()));
+                    anyhow::ensure!(
+                        pair.is_none(),
+                        "only one supplementary registry is supported"
+                    );
+                    pair = Some((key.clone(), target.clone()));
                 }
                 base.add_config(key, value)?;
             }
-            for (primary, target) in &pairs {
-                let source = base.cfgs.get(target).with_context(|| {
+            if let Some((primary, target)) = pair {
+                let source = base.cfgs.get(&target).with_context(|| {
                     format!("unknown supplementary source `{target}` for `source.{primary}`")
                 })?;
-                if !base.cfgs[primary].id.is_remote_registry()
+                let id = base.cfgs[&primary].id;
+                if !id.is_remote_registry()
                     || !source.id.is_remote_registry()
                     || source.replace_with.is_some()
-                    || pairs.iter().any(|(name, _)| name == target)
+                    || id == source.id
                 {
                     bail!("expected a separate, direct registry for `source.{primary}.patches`");
                 }
-                base.supplements.insert(primary.clone(), source.id);
+                base.supplement = Some((primary, source.id));
             }
         }
 
@@ -107,7 +112,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
             cfgs: HashMap::default(),
             id2name: HashMap::default(),
             overlays: HashMap::default(),
-            supplements: HashMap::default(),
+            supplement: None,
             gctx,
         };
         base.add(
@@ -145,7 +150,8 @@ impl<'gctx> SourceConfigMap<'gctx> {
 
     /// Return the overlay registry configured for this primary source.
     pub(crate) fn supplementary(&self, id: SourceId) -> Option<SourceId> {
-        self.supplements.get(self.id2name.get(&id)?).copied()
+        let (name, provider) = self.supplement.as_ref()?;
+        (self.id2name.get(&id)? == name).then_some(*provider)
     }
 
     /// Gets the [`Source`] for a given [`SourceId`].
@@ -195,6 +201,10 @@ impl<'gctx> SourceConfigMap<'gctx> {
             }
         };
 
+        anyhow::ensure!(
+            self.supplementary(id) != Some(new_id),
+            "supplementary registry cannot also replace its primary"
+        );
         let new_src = self.load_overlaid(new_id)?;
         let old_src = id.load(self.gctx)?;
         if !new_src.supports_checksums() && old_src.supports_checksums() {

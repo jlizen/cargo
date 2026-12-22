@@ -114,8 +114,8 @@ pub struct PackageRegistry<'gctx> {
     locked: LockedMap,
     /// The primary registry for each locked overlay revision.
     locked_supplements: HashMap<PackageId, SourceId>,
-    /// Overlay registries and their catalogs, loaded on demand.
-    supplements: HashMap<SourceId, OnceCell<Supplementary<'gctx>>>,
+    /// The overlay registry and its catalog, loaded on demand.
+    supplement: OnceCell<Supplementary<'gctx>>,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -210,11 +210,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
             locked_supplements: HashMap::default(),
-            supplements: source_config
-                .supplements
-                .values()
-                .map(|&id| (id, OnceCell::new()))
-                .collect(),
+            supplement: OnceCell::new(),
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -225,11 +221,7 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn get(self, package_ids: &[PackageId]) -> CargoResult<PackageSet<'gctx>> {
         trace!("getting packages; sources={}", self.sources.borrow().len());
         let mut sources = self.sources.into_inner();
-        for registry in self
-            .supplements
-            .into_values()
-            .filter_map(OnceCell::into_inner)
-        {
+        if let Some(registry) = self.supplement.into_inner() {
             sources.insert(Box::new(registry.source));
         }
         PackageSet::new(package_ids, sources, self.gctx)
@@ -811,7 +803,6 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                     && !dep.is_locked()
                     && patches.is_empty()
                     && let Some(id) = self.source_config.supplementary(dep.source_id())
-                    && id != source.replaced_source_id()
                     && source
                         .source_id()
                         .precise_registry_version(&dep.package_name())

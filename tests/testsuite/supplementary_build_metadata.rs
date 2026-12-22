@@ -106,3 +106,101 @@ fn local_registry_with_an_exact_pin() {
     p.cargo("check --offline").run();
     assert!(p.read_lockfile().contains("1.2.3+debian.1.ubuntu.2"));
 }
+
+fn run(p: &Project, command: &str) {
+    p.cargo(&format!("{command} -Zsupplementary-build-metadata"))
+        .masquerade_as_nightly_cargo(&["supplementary-build-metadata"])
+        .run();
+}
+
+fn prefer(version: &str) {
+    catalog(&format!(r#"{{"foo":{{"1.2.3":"{version}"}}}}"#));
+}
+
+#[cargo_test]
+fn cold_locked_history_and_explicit_rollback() {
+    let (security, p) = setup("{}");
+    let base = Package::new("foo", "1.2.3").publish();
+    let first = Package::new("foo", "1.2.3+ubuntu.1").archive_release();
+    prefer("1.2.3+ubuntu.1");
+    run(&p, "check");
+    let lock = p.read_lockfile();
+    assert!(lock.contains(&first), "{lock}");
+    assert!(lock.contains(&format!("registry+{}", security.index_url())));
+    let third = Package::new("foo", "1.2.3+ubuntu.3").archive_release();
+    prefer("1.2.3+ubuntu.3");
+    let home = cargo_test_support::paths::cargo_home();
+    std::fs::rename(home.join("registry"), home.join("old-registry")).unwrap();
+    p.cargo("clean").run();
+    run(&p, "check --locked");
+    assert_eq!(p.read_lockfile(), lock);
+    run(&p, "check --frozen");
+    run(&p, "update");
+    assert!(p.read_lockfile().contains(&third));
+    run(&p, "update foo@1.2.3+ubuntu.3 --precise 1.2.3+ubuntu.1");
+    assert_eq!(p.read_lockfile(), lock);
+    run(&p, "update foo --precise 1.2.3");
+    assert!(p.read_lockfile().contains(&base));
+}
+
+#[cargo_test]
+fn keep_upstream_lock_and_prefer_newer_upstream() {
+    let (_security, p) = setup("{}");
+    let base = Package::new("foo", "1.2.3").publish();
+    run(&p, "check");
+    let patch = Package::new("foo", "1.2.3+ubuntu.1").archive_release();
+    prefer("1.2.3+ubuntu.1");
+    run(&p, "check --locked");
+    assert!(p.read_lockfile().contains(&base));
+    run(&p, "update");
+    assert!(p.read_lockfile().contains(&patch));
+    let upstream = Package::new("foo", "1.2.4").publish();
+    run(&p, "update");
+    assert!(p.read_lockfile().contains(&upstream));
+}
+
+#[cargo_test]
+fn explicit_base_mapping_beats_build_order() {
+    let (_security, p) = setup("{}");
+    Package::new("foo", "1.2.3+zstd.1.5.5").publish();
+    let hash = Package::new("foo", "1.2.3+debian.1.ubuntu.2").archive_release();
+    catalog(r#"{"foo":{"1.2.3+zstd.1.5.5":"1.2.3+debian.1.ubuntu.2"}}"#);
+    for req in ["=1.2.3", "~1.2.3", "^1.2.3", "=1.2.3+ubuntu.9"] {
+        p.change_file(
+            "Cargo.toml",
+            &cargo_test_support::basic_manifest("consumer", "1.0.0"),
+        );
+        p.change_file(
+            "Cargo.toml",
+            &format!(
+                "{}\n[dependencies]\nfoo = '{req}'",
+                p.read_file("Cargo.toml")
+            ),
+        );
+        run(&p, "generate-lockfile");
+        assert!(p.read_lockfile().contains(&hash), "{req}");
+    }
+}
+
+#[cargo_test]
+fn archive_supplies_dependency_graph_and_features() {
+    let (_security, p) = setup("{}");
+    Package::new("foo", "1.2.3").publish();
+    Package::new("bar", "1.0.0").publish();
+    Package::new("foo", "1.2.3+ubuntu.1")
+        .dep("bar", "1")
+        .feature("extra", &[])
+        .archive_release();
+    prefer("1.2.3+ubuntu.1");
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace(
+            "\"1.2.3\"",
+            "{ version = \"1.2.3\", features = [\"extra\"] }",
+        ),
+    );
+    run(&p, "check");
+    assert!(p.read_lockfile().contains("name = \"bar\""));
+    catalog("{}");
+    run(&p, "check --locked");
+}

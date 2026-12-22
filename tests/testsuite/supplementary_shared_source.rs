@@ -352,3 +352,51 @@ fn unmarked_alternative_registry_remains_ordinary() {
     p.change_file(".cargo/config.toml", "");
     p.cargo("check --locked").run();
 }
+
+#[cargo_test]
+fn locked_provider_survives_late_primary_collision() {
+    let (_security, p) = setup(r#"["foo"]"#);
+    Package::new("foo", "1.2.3").publish();
+    let provider = Package::new("foo", "1.2.4-fix.1")
+        .alternative(true)
+        .file("src/lib.rs", "pub fn patched() {}")
+        .publish();
+    p.change_file("src/lib.rs", "pub use foo::patched;");
+    run(&p, "generate-lockfile");
+    let lock = p.read_lockfile();
+    assert!(lock.contains(&provider));
+    Package::new("foo", "1.2.4-fix.1").publish();
+    catalog("[]");
+    let home = cargo_test_support::paths::cargo_home();
+    std::fs::rename(home.join("registry"), home.join("old-registry")).unwrap();
+    run(&p, "check --locked");
+    assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
+fn primary_and_provider_builds_do_not_share_outputs() {
+    let (_security, p) = setup(r#"["foo"]"#);
+    Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-fix.1")
+        .alternative(true)
+        .file("src/lib.rs", "pub const ORIGIN: &str = \"provider\";")
+        .publish();
+    p.change_file(
+        "src/main.rs",
+        r#"fn main() { println!("{}", foo::ORIGIN); }"#,
+    );
+    p.cargo("run --quiet -Zsupplementary-shared-source")
+        .masquerade_as_nightly_cargo(&["supplementary-shared-source"])
+        .with_stdout_data("provider\n")
+        .run();
+    Package::new("foo", "1.2.4-fix.1")
+        .file("src/lib.rs", "pub const ORIGIN: &str = \"primary\";")
+        .publish();
+    p.change_file(".cargo/config.toml", "");
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.4-fix.1"),
+    );
+    std::fs::remove_file(p.root().join("Cargo.lock")).unwrap();
+    p.cargo("run --quiet").with_stdout_data("primary\n").run();
+}

@@ -12,7 +12,7 @@ use super::{IndexSummary, LoadResponse, RegistrySource};
 use crate::sources::source::Source;
 use crate::util::interning::InternedString;
 use crate::util::{CargoResult, GlobalContext};
-use crate::workspace::{PackageId, SourceId};
+use crate::workspace::{PackageId, SourceId, Summary};
 
 type Catalog = HashMap<String, HashMap<Version, Version>>;
 
@@ -33,48 +33,47 @@ impl<'gctx> Supplementary<'gctx> {
     /// Look up the revision currently advertised for an upstream release.
     pub async fn preferred(&self, base: PackageId) -> CargoResult<Option<Version>> {
         let mut catalog = self.catalog.lock().await;
-        if catalog.is_none() {
-            self.source.invalidate_cache();
-            let index = &*self.source.ops;
-            index.prepare()?;
-            let root = index.assert_index_locked(index.index_path());
-            let path = root.join(".cargo-build-catalog");
-            let cached = std::fs::read(&path)
-                .ok()
-                .and_then(|data| serde_json::from_slice::<(String, Catalog)>(&data).ok());
-            let version = cached.as_ref().map(|(v, _)| v.as_str());
-            *catalog = Some(
-                match index.load(root, Path::new("catalog.json"), version).await? {
-                    LoadResponse::CacheValid => cached.context("missing cached catalog")?.1,
-                    LoadResponse::Data {
-                        raw_data,
-                        index_version,
-                    } => {
-                        let map: Catalog = serde_json::from_slice(&raw_data)?;
-                        paths::write_atomic(
-                            path,
-                            serde_json::to_vec(&(index_version.unwrap_or_default(), &map))?,
-                        )?;
-                        map
-                    }
-                    LoadResponse::NotFound => anyhow::bail!("supplementary catalog unavailable"),
-                },
-            );
-        }
+        let catalog = match &mut *catalog {
+            Some(map) => map,
+            None => catalog.insert(self.load_catalog().await?),
+        };
         Ok(catalog
-            .as_ref()
-            .unwrap()
             .get(base.name().as_str())
             .and_then(|versions| versions.get(base.version()))
             .cloned())
     }
 
+    async fn load_catalog(&self) -> CargoResult<Catalog> {
+        self.source.invalidate_cache();
+        let index = &*self.source.ops;
+        index.prepare()?;
+        let root = index.assert_index_locked(index.index_path());
+        let path = root.join(".cargo-build-catalog");
+        let cached = std::fs::read(&path)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<(String, Catalog)>(&data).ok());
+        let version = cached.as_ref().map(|(v, _)| v.as_str());
+        Ok(
+            match index.load(root, Path::new("catalog.json"), version).await? {
+                LoadResponse::CacheValid => cached.context("missing cached catalog")?.1,
+                LoadResponse::Data {
+                    raw_data,
+                    index_version,
+                } => {
+                    let map: Catalog = serde_json::from_slice(&raw_data)?;
+                    paths::write_atomic(
+                        path,
+                        serde_json::to_vec(&(index_version.unwrap_or_default(), &map))?,
+                    )?;
+                    map
+                }
+                LoadResponse::NotFound => anyhow::bail!("supplementary catalog unavailable"),
+            },
+        )
+    }
+
     /// Fetch immutable release metadata by full version, including build metadata.
-    pub async fn release(
-        &self,
-        name: InternedString,
-        version: &Version,
-    ) -> CargoResult<IndexSummary> {
+    pub async fn release(&self, name: InternedString, version: &Version) -> CargoResult<Summary> {
         let id = PackageId::new(name, version.clone(), self.source.source_id());
         let index = &*self.source.ops;
         index.prepare()?;
@@ -100,7 +99,7 @@ impl<'gctx> Supplementary<'gctx> {
             entry.package_id() == id,
             "unexpected identity in {relative}"
         );
-        let IndexSummary::Candidate(summary) = &entry else {
+        let IndexSummary::Candidate(summary) = entry else {
             anyhow::bail!("unusable archived release {id}");
         };
         if !cache.exists() {
@@ -111,6 +110,6 @@ impl<'gctx> Supplementary<'gctx> {
             id,
             summary.checksum().context("missing checksum")?.to_owned(),
         );
-        Ok(entry)
+        Ok(summary)
     }
 }

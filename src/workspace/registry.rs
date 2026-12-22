@@ -220,10 +220,12 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn get(self, package_ids: &[PackageId]) -> CargoResult<PackageSet<'gctx>> {
         trace!("getting packages; sources={}", self.sources.borrow().len());
         let mut sources = self.sources.into_inner();
-        for (_, cell) in self.supplements {
-            if let Some(registry) = cell.into_inner() {
-                sources.insert(Box::new(registry.source));
-            }
+        for registry in self
+            .supplements
+            .into_values()
+            .filter_map(OnceCell::into_inner)
+        {
+            sources.insert(Box::new(registry.source));
         }
         PackageSet::new(package_ids, sources, self.gctx)
     }
@@ -629,6 +631,24 @@ impl<'gctx> PackageRegistry<'gctx> {
         self.supplements[&id].try_borrow_with(|| Supplementary::new(id, self.gctx))
     }
 
+    /// Load a specific revision independently of the current catalog.
+    async fn archived(
+        &self,
+        id: SourceId,
+        name: InternedString,
+        version: &semver::Version,
+    ) -> CargoResult<IndexSummary> {
+        let summary = self.supplementary(id)?.release(name, version).await?;
+        anyhow::ensure!(
+            summary
+                .dependencies()
+                .iter()
+                .all(|d| self.source_config.supplementary(d.source_id()) == Some(id)),
+            "archived dependencies must name the primary registry"
+        );
+        Ok(IndexSummary::Candidate(self.lock(summary)))
+    }
+
     /// Select the requested or advertised revision of each eligible release.
     async fn revisions(
         &self,
@@ -641,7 +661,11 @@ impl<'gctx> PackageRegistry<'gctx> {
         let precise = self.source_ids.borrow().get(&id).and_then(|(loaded, _)| {
             loaded
                 .precise_registry_version(&name)
-                .map(|(from, to)| (from.clone(), to.clone()))
+                .filter(|(from, _)| {
+                    dep.version_req()
+                        .matches(from, VersionReqMatchMode::Default)
+                })
+                .map(|(_, to)| to.clone())
         });
         let registry = self.supplementary(id)?;
         for entry in primary.query_vec(dep, QueryKind::Exact).await? {
@@ -651,42 +675,25 @@ impl<'gctx> PackageRegistry<'gctx> {
                 f(entry.map_summary(|s| self.lock(s)));
                 continue;
             }
-            let revision = if let Some((from, to)) = &precise {
-                if dep
-                    .version_req()
-                    .matches(from, VersionReqMatchMode::Default)
-                {
-                    if !version.cmp_precedence(to).is_eq() {
-                        continue;
-                    }
-                    (to != version && !to.build.is_empty()).then(|| to.clone())
-                } else {
-                    None
+            let revision = if let Some(to) = &precise {
+                if !version.cmp_precedence(to).is_eq() {
+                    continue;
                 }
+                (to != version && !to.build.is_empty()).then(|| to.clone())
             } else {
                 registry.preferred(base).await?
             };
-            let result = if let Some(revision) = revision {
+            if let Some(revision) = revision {
                 anyhow::ensure!(
                     !revision.build.is_empty()
                         && revision != *version
                         && revision.cmp_precedence(version).is_eq(),
                     "invalid supplementary revision {revision} for {base}"
                 );
-                let release = registry.release(name, &revision).await?;
-                if let IndexSummary::Candidate(s) = &release {
-                    anyhow::ensure!(
-                        s.dependencies()
-                            .iter()
-                            .all(|d| d.source_id() == dep.source_id()),
-                        "archived dependencies must name the primary registry"
-                    );
-                }
-                release
+                f(self.archived(id, name, &revision).await?);
             } else {
-                entry
-            };
-            f(result.map_summary(|s| self.lock(s)));
+                f(entry.map_summary(|s| self.lock(s)));
+            }
         }
         Ok(())
     }
@@ -805,17 +812,13 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
         }
 
         if kind == QueryKind::Exact
-            && dep.is_locked()
+            && let Some(version) = dep.version_req().locked_version()
+            && !version.build.is_empty()
             && self.supplements.contains_key(&dep.source_id())
         {
-            let registry = self.supplementary(dep.source_id())?;
-            let entry = registry
-                .release(
-                    dep.package_name(),
-                    dep.version_req().locked_version().unwrap(),
-                )
-                .await?;
-            f(entry.map_summary(|s| self.lock(s)));
+            f(self
+                .archived(dep.source_id(), dep.package_name(), version)
+                .await?);
             return Ok(());
         }
 

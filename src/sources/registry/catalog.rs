@@ -51,23 +51,19 @@ impl<'gctx> Supplementary<'gctx> {
             .ok()
             .and_then(|data| serde_json::from_slice::<(String, Catalog)>(&data).ok());
         let version = cached.as_ref().map(|(v, _)| v.as_str());
-        Ok(
-            match index.load(root, Path::new("catalog.json"), version).await? {
-                LoadResponse::CacheValid => cached.context("missing cached catalog")?.1,
-                LoadResponse::Data {
-                    raw_data,
-                    index_version,
-                } => {
-                    let map: Catalog = serde_json::from_slice(&raw_data)?;
-                    paths::write_atomic(
-                        path,
-                        serde_json::to_vec(&(index_version.unwrap_or_default(), &map))?,
-                    )?;
-                    map
-                }
-                LoadResponse::NotFound => anyhow::bail!("supplementary catalog unavailable"),
-            },
-        )
+        match index.load(root, Path::new("catalog.json"), version).await? {
+            LoadResponse::CacheValid => Ok(cached.context("missing cached catalog")?.1),
+            LoadResponse::Data {
+                raw_data,
+                index_version,
+            } => {
+                let map: Catalog = serde_json::from_slice(&raw_data)?;
+                let bytes = serde_json::to_vec(&(index_version.unwrap_or_default(), &map))?;
+                paths::write_atomic(path, bytes)?;
+                Ok(map)
+            }
+            LoadResponse::NotFound => anyhow::bail!("supplementary catalog unavailable"),
+        }
     }
 
     pub async fn release(&self, name: InternedString, version: &Version) -> CargoResult<Summary> {
@@ -76,10 +72,7 @@ impl<'gctx> Supplementary<'gctx> {
         index.prepare()?;
         let root = index.assert_index_locked(index.index_path());
         let relative = format!("releases/{name}/{version}.json");
-        let cache = root
-            .join(".cargo-releases")
-            .join(name.as_str())
-            .join(format!("{version}.json"));
+        let cache = root.join(format!(".cargo-{relative}"));
         let data = match std::fs::read(&cache) {
             Ok(bytes) => bytes,
             Err(_) => {

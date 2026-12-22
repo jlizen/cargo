@@ -412,7 +412,7 @@ impl<'a, 'gctx> Downloads<'a, 'gctx> {
             .set
             .sources
             .borrow()
-            .get(id.source_id())
+            .for_package(id)
             .ok_or_else(|| internal(format!("couldn't find source for `{}`", id)))?
             .clone();
         let pkg = match source

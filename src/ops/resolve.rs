@@ -431,6 +431,7 @@ pub fn resolve_with_previous<'gctx>(
 
     // Try to keep all from previous resolve if no instruction given.
     let keep_previous = keep_previous.unwrap_or(&|_| true);
+    registry.authorize_supplements(previous, keep_previous)?;
 
     // While registering patches, we will record preferences for particular versions
     // of various packages.
@@ -533,6 +534,7 @@ pub fn resolve_with_previous<'gctx>(
     if let Some(previous) = previous {
         resolved.merge_from(previous)?;
     }
+    registry.record_supplements(&mut resolved);
     let gctx = ws.gctx();
     let mut deferred = gctx.deferred_global_last_use()?;
     deferred.save_no_error(gctx);

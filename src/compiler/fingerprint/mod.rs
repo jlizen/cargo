@@ -510,10 +510,9 @@ pub fn prepare_target(
     // directory sources which will use this hook to perform an integrity check
     // on all files in the source to ensure they haven't changed. If they have
     // changed then an error is issued.
-    let source_id = unit.pkg.package_id().source_id();
     let sources = bcx.packages.sources();
     let source = sources
-        .get(source_id)
+        .for_package(unit.pkg.package_id())
         .ok_or_else(|| internal("missing package source"))?;
     source.verify(unit.pkg.package_id())?;
 
@@ -2089,11 +2088,9 @@ fn _compare_old_fingerprint(
 
 /// Calculates the fingerprint of a unit thats contains no dep-info files.
 fn pkg_fingerprint(bcx: &BuildContext<'_, '_>, pkg: &Package) -> CargoResult<String> {
-    let source_id = pkg.package_id().source_id();
     let sources = bcx.packages.sources();
-
     let source = sources
-        .get(source_id)
+        .for_package(pkg.package_id())
         .ok_or_else(|| internal("missing package source"))?;
     source.fingerprint(pkg)
 }

@@ -1451,7 +1451,7 @@ impl GlobalContext {
     /// Once stabilized,
     /// this always returns [`VersionReqMatchMode::Prerelease`] (or remove and inline).
     pub fn version_req_match_mode(&self) -> VersionReqMatchMode {
-        if self.cli_unstable().prerelease {
+        if self.cli_unstable().prerelease || self.cli_unstable().supplementary_shared_source {
             VersionReqMatchMode::Prerelease
         } else {
             VersionReqMatchMode::Default

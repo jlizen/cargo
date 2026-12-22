@@ -9,7 +9,9 @@
 //! The former is just one kind of source,
 //! while the latter involves operations on the registry Web API.
 
-use std::cell::RefCell;
+mod supplementary;
+
+use std::cell::{OnceCell, RefCell};
 
 use anyhow::Context as _;
 use cargo_util::collections::{HashMap, HashSet};
@@ -109,6 +111,8 @@ pub struct PackageRegistry<'gctx> {
     /// This is constructed via [`PackageRegistry::register_lock`].
     /// See also [`LockedMap`].
     locked: LockedMap,
+    supplement: OnceCell<crate::sources::registry::catalog::Supplementary<'gctx>>,
+    supplied: RefCell<HashSet<PackageId>>,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -202,6 +206,8 @@ impl<'gctx> PackageRegistry<'gctx> {
             overrides: RefCell::new(Vec::new()),
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
+            supplement: OnceCell::new(),
+            supplied: RefCell::default(),
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -211,7 +217,21 @@ impl<'gctx> PackageRegistry<'gctx> {
 
     pub fn get(self, package_ids: &[PackageId]) -> CargoResult<PackageSet<'gctx>> {
         trace!("getting packages; sources={}", self.sources.borrow().len());
-        PackageSet::new(package_ids, self.sources.into_inner(), self.gctx)
+        let mut sources = self.sources.into_inner();
+        let supplied = self.supplied.into_inner();
+        if let Some(id) = supplied.iter().next() {
+            let provider = self
+                .supplement
+                .into_inner()
+                .context("missing supplementary source for locked release")?;
+            let source = crate::sources::ReplacedSource::new(
+                id.source_id(),
+                provider.source.source_id(),
+                Box::new(provider.source),
+            );
+            sources.route(supplied, source);
+        }
+        PackageSet::new(package_ids, sources, self.gctx)
     }
 
     /// Ensures the [`Source`] of the given [`SourceId`] is loaded.
@@ -751,6 +771,17 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             (None, Some(source)) => {
                 for patch in patches.iter() {
                     f(IndexSummary::Candidate(patch.clone()));
+                }
+
+                if kind == QueryKind::Exact
+                    && patches.is_empty()
+                    && let Some(id) = self.source_config.supplementary(dep.source_id())
+                    && source
+                        .source_id()
+                        .precise_registry_version(&dep.package_name())
+                        .is_none()
+                {
+                    return self.query_supplementary(id, dep, &*source, f).await;
                 }
 
                 // Our sources shouldn't ever come back to us with two summaries

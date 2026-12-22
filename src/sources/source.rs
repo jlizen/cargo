@@ -235,6 +235,7 @@ impl<'a, T: Source + ?Sized + 'a> Source for &'a mut T {
 #[derive(Default)]
 pub struct SourceMap<'src> {
     map: HashMap<SourceId, Rc<dyn Source + 'src>>,
+    routes: HashMap<PackageId, Rc<dyn Source + 'src>>,
 }
 
 // `impl Debug` on source requires specialization, if even desirable at all.
@@ -248,9 +249,21 @@ impl<'src> fmt::Debug for SourceMap<'src> {
 impl<'src> SourceMap<'src> {
     /// Creates an empty map.
     pub fn new() -> SourceMap<'src> {
-        SourceMap {
-            map: HashMap::default(),
-        }
+        Self::default()
+    }
+
+    pub(crate) fn route(
+        &mut self,
+        ids: cargo_util::collections::HashSet<PackageId>,
+        source: impl Source + 'src,
+    ) {
+        let source: Rc<dyn Source + 'src> = Rc::new(source);
+        self.routes
+            .extend(ids.into_iter().map(|id| (id, source.clone())));
+    }
+
+    pub(crate) fn for_package(&self, id: PackageId) -> Option<&Rc<dyn Source + 'src>> {
+        self.routes.get(&id).or_else(|| self.get(id.source_id()))
     }
 
     /// Like `HashMap::get`.
@@ -276,6 +289,9 @@ impl<'src> SourceMap<'src> {
 
     /// Merge the given map into self.
     pub fn add_source_map(&mut self, other: SourceMap<'src>) {
+        for (id, source) in other.routes {
+            self.routes.entry(id).or_insert(source);
+        }
         for (key, value) in other.map {
             self.map.entry(key).or_insert(value);
         }

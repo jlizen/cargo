@@ -315,6 +315,10 @@ pub struct SourceConfigDef {
     pub registry: OptValue<String>,
     /// A local registry source.
     pub local_registry: Option<ConfigRootRelativePath>,
+    /// Whether Cargo selects overlays automatically.
+    pub overlay: Option<OverlayMode>,
+    /// Name of the registry that supplies overlays for this source.
+    pub overlay_with: Option<String>,
     /// A git source. Value is a URL.
     pub git: OptValue<String>,
     /// The git branch.
@@ -1076,6 +1080,18 @@ pub type EnvConfig = HashMap<String, EnvConfigValue>;
 pub struct RegistryCredential {
     #[cfg_attr(feature = "unstable-schema", schemars(with = "Option<String>"))]
     pub token: OptValue<Secret<String>>,
+}
+
+/// How Cargo selects overlays from a source.
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayMode {
+    /// Consider overlays during dependency resolution.
+    Auto,
+    /// Require an explicit request to adopt a new overlay.
+    #[default]
+    Manual,
 }
 
 /// `[registries.NAME]` tables.

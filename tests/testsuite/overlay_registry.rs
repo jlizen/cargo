@@ -37,6 +37,45 @@ fn setup() -> Project {
 }
 
 #[cargo_test]
+fn sparse_overlay_index_is_rejected() {
+    let p = setup();
+    for config in [
+        "source.security.registry='sparse+https://security.invalid/'",
+        "source.security.replace-with='sparse-mirror'",
+    ] {
+        p.cargo("check -Zoverlay-registry")
+            .masquerade_as_nightly_cargo(&["overlay-registry"])
+            .arg("--config")
+            .arg("source.sparse-mirror.registry='sparse+https://mirror.invalid/'")
+            .arg("--config")
+            .arg(config)
+            .with_status(101)
+            .with_stderr_data(str![[r#"
+...
+[..]`overlay-with` requires a Git registry index (mirrors may use a Git index, local-registry or directory)
+...
+"#]])
+            .run();
+    }
+}
+
+#[cargo_test]
+fn primary_and_provider_cannot_share_a_mirror() {
+    let p = setup();
+    p.cargo("check -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .arg("--config")
+        .arg("source.security.replace-with='dummy-registry'")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]overlay registry and primary must use separate sources
+...
+"#]])
+        .run();
+}
+
+#[cargo_test]
 fn overlay_with_is_ignored_without_the_flag() {
     let p = setup();
     Package::new("foo", "1.2.3").publish();

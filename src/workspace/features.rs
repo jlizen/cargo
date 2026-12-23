@@ -867,6 +867,7 @@ unstable_cli_options!(
     // All other unstable features.
     // Please keep this list lexicographically ordered.
     advanced_env: bool,
+    advertised_overlay_registry: bool = ("Use an overlay registry advertised by the primary registry"),
     any_build_script_metadata: bool = ("Allow any build script to specify env vars via cargo::metadata=key=value"),
     avoid_dev_deps: bool = ("Avoid installing dev-dependencies if possible"),
     binary_dep_depinfo: bool = ("Track changes to dependency artifacts"),
@@ -1422,6 +1423,7 @@ impl CliUnstable {
             // Unstable features
             // Sorted alphabetically:
             "advanced-env" => self.advanced_env = parse_empty(k, v)?,
+            "advertised-overlay-registry" => self.advertised_overlay_registry = parse_empty(k, v)?,
             "any-build-script-metadata" => self.any_build_script_metadata = parse_empty(k, v)?,
             "avoid-dev-deps" => self.avoid_dev_deps = parse_empty(k, v)?,
             "binary-dep-depinfo" => self.binary_dep_depinfo = parse_empty(k, v)?,

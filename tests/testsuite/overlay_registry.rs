@@ -1,0 +1,53 @@
+//! Resolve overlays from a separate registry and preserve provider identity.
+
+use cargo_test_support::registry::{self, Package};
+use cargo_test_support::{Project, project, str};
+
+use crate::prelude::*;
+
+fn setup() -> Project {
+    let security = registry::alt_init();
+    project()
+        .file(
+            "Cargo.toml",
+            r#"
+            [package]
+            name = "consumer"
+            edition = "2021"
+
+            [dependencies]
+            foo = "1.2.3"
+        "#,
+        )
+        .file("src/lib.rs", "")
+        .file(
+            ".cargo/config.toml",
+            &format!(
+                r#"
+            [source.crates-io]
+            overlay-with = "security"
+
+            [source.security]
+            registry = "{}"
+        "#,
+                security.index_url()
+            ),
+        )
+        .build()
+}
+
+#[cargo_test]
+fn overlay_with_is_ignored_without_the_flag() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.fix.1")
+        .alternative(true)
+        .publish();
+    p.cargo("tree")
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+}

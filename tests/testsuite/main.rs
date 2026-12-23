@@ -3,6 +3,7 @@
 #![allow(clippy::print_stdout)]
 
 mod advanced_env;
+mod advertised_overlay_registry;
 mod alt_registry;
 mod artifact_dep;
 mod artifact_dir;

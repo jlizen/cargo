@@ -27,7 +27,7 @@ fn consumer(config: &str) -> Project {
 fn precise_prerelease_and_rollback() {
     Package::new("foo", "1.2.3").publish();
     Package::new("foo", "1.2.4-beta.1").publish();
-    let p = consumer("");
+    let p = consumer("[registries.dummy-registry]\noverlay = 'manual'");
 
     p.cargo("tree -Zprerelease")
         .masquerade_as_nightly_cargo(&["prerelease"])
@@ -37,8 +37,8 @@ consumer v0.0.0 ([ROOT]/foo)
 
 "#]])
         .run();
-    p.cargo("update foo --precise 1.2.4-beta.1 -Zprerelease")
-        .masquerade_as_nightly_cargo(&["prerelease"])
+    p.cargo("update foo --precise 1.2.4-beta.1 -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [UPDATING] foo v1.2.3 -> v1.2.4-beta.1
@@ -53,8 +53,8 @@ consumer v0.0.0 ([ROOT]/foo)
 
 "#]])
         .run();
-    p.cargo("update foo --precise 1.2.3 -Zprerelease")
-        .masquerade_as_nightly_cargo(&["prerelease"])
+    p.cargo("update foo --precise 1.2.3 -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [DOWNGRADING] foo v1.2.4-beta.1 -> v1.2.3
@@ -70,6 +70,7 @@ fn update_does_not_retain_unrelated_prereleases() {
     Package::new("foo", "1.2.4-0.debian.1").publish();
     let p = consumer("");
     for (flag, version) in [
+        ("overlay-convention", "1.2.4-beta.1"),
         ("prerelease", "1.2.4-beta.1"),
         ("prerelease", "1.2.4-0.debian.1"),
     ] {

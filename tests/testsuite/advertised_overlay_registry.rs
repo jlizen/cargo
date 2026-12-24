@@ -6,6 +6,7 @@ use cargo_test_support::{Execs, Project, paths, project, str};
 use crate::prelude::*;
 
 const PROVIDER: &str = "https://security.invalid/index.git";
+const MANUAL: &str = "[registries.crates-io]\noverlay = 'manual'";
 const AUTO: &str = "[registries.crates-io]\noverlay = 'auto'";
 
 fn advertise(url: Option<&str>) {
@@ -146,6 +147,58 @@ fn default_manual_mode_suggests_then_applies_the_requested_release() {
     cargo(&p, "tree --frozen").with_stderr_data("").run();
 }
 
+#[cargo_test]
+fn default_manual_mode_accepts_an_explicit_overlay_requirement() {
+    let (_primary, p) = setup();
+    p.change_file(".cargo/config.toml", "");
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.4-0.fix.1"),
+    );
+    cargo(&p, "check").run();
+    assert_overlay(&p);
+    cargo(&p, "check --locked").run();
+}
+
+#[cargo_test]
+fn manual_update_keeps_the_adopted_revision() {
+    let (_primary, p) = setup();
+    p.change_file(".cargo/config.toml", MANUAL);
+    p.cargo("generate-lockfile").run();
+    cargo(&p, "update -p foo --precise 1.2.4-0.fix.1").run();
+    assert_overlay(&p);
+
+    Package::new("foo", "1.2.4-0.fix.2")
+        .alternative(true)
+        .publish();
+    cargo(&p, "update")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[UPDATING] `alternative` index
+[LOCKING] 0 packages to highest compatible versions
+[NOTE] downstream release v1.2.4-0.fix.2 available for foo v1.2.4-0.fix.1 (registry `https://security.invalid/index.git`)
+[HELP] run `cargo update -p foo@1.2.4-0.fix.1 --overlay-only -Zadvertised-overlay-registry` to apply downstream releases
+
+"#]])
+        .run();
+    assert_overlay(&p);
+    cargo(&p, "update -p foo").run();
+    assert_overlay(&p);
+    Package::new("foo", "1.2.4").publish();
+    cargo(&p, "update").run();
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "foo"
+version = "1.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "[..]"
+...
+"#]],
+    );
+}
+
 fn locked_overlay() -> (TestRegistry, Project) {
     let (primary, p) = setup();
     cargo(&p, "check").run();
@@ -159,19 +212,6 @@ fn locked_overlay_error() -> impl snapbox::IntoData {
 [..]locked overlay [..] requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry` and a matching `overlay-with` [..]
 ...
 "#]]
-}
-
-#[cargo_test]
-fn default_manual_mode_accepts_an_explicit_overlay_requirement() {
-    let (_primary, p) = setup();
-    p.change_file(".cargo/config.toml", "");
-    p.change_file(
-        "Cargo.toml",
-        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.4-0.fix.1"),
-    );
-    cargo(&p, "check").run();
-    assert_overlay(&p);
-    cargo(&p, "check --locked").run();
 }
 
 #[cargo_test]
@@ -434,15 +474,66 @@ fn precise_update_uses_the_advertised_provider() {
     let upstream = p.read_lockfile();
     Package::new("foo", "1.2.4").publish();
 
+    cargo(&p, "update -p foo --precise 1.2.4-0.fix.1").run();
+    assert_overlay(&p);
+    cargo(&p, "check --locked").run();
+    cargo(&p, "update -p foo --precise 1.2.3").run();
+    assert_eq!(p.read_lockfile(), upstream);
+}
+
+#[cargo_test]
+fn precise_primary_prerelease_with_or_without_an_advertisement() {
+    let (_primary, p) = setup();
+    p.cargo("generate-lockfile").run();
+    let upstream = p.read_lockfile();
+    let version = "1.2.4-0.acme.1";
+    let checksum = Package::new("foo", version).publish();
+    Package::new("foo", "1.2.4").publish();
+
+    for provider in [None, Some(PROVIDER)] {
+        advertise(provider);
+        cargo(&p, &format!("update -p foo --precise {version}")).run();
+        p.assert_file(
+            "Cargo.lock",
+            format!(
+                r#"...
+name = "foo"
+version = "{version}"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{checksum}"
+"#
+            ),
+        );
+        cargo(&p, "check --locked").run();
+        cargo(&p, "update -p foo --precise 1.2.3").run();
+        assert_eq!(p.read_lockfile(), upstream);
+    }
+}
+
+#[cargo_test]
+fn missing_precise_release_without_an_advertisement_keeps_the_lockfile() {
+    let (_primary, p) = setup();
+    advertise(None);
+    p.change_file(".cargo/config.toml", "");
+    cargo(&p, "generate-lockfile")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+        .run();
+    let lock = p.read_lockfile();
+    Package::new("foo", "1.2.4").publish();
+
     cargo(&p, "update -p foo --precise 1.2.4-0.fix.1")
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
-[..]no matching package[..]
+[..]no matching release for `foo@1.2.4-0.fix.1`
 ...
 "#]])
         .run();
-    assert_eq!(p.read_lockfile(), upstream);
+    assert_eq!(p.read_lockfile(), lock);
 }
 
 #[cargo_test]

@@ -422,23 +422,27 @@ impl PackageRegistry<'_> {
 
     async fn query_precise_with_overlays(
         &self,
-        provider_id: SourceId,
+        provider_id: Option<SourceId>,
         dep: &Dependency,
         primary: &dyn Source,
         version: &semver::Version,
     ) -> CargoResult<IndexSummary> {
         let name = dep.package_name();
-        let mut query = Dependency::parse(name, None, provider_id)?;
+        let source = provider_id.unwrap_or(dep.source_id());
+        let mut query = Dependency::parse(name, None, source)?;
         let mut req = OptVersionReq::Any;
         req.precise_to(version);
         query.set_version_req(req);
 
         // Distinguish a missing overlay from an unusable one so we don't
         // silently select the same version from the primary registry.
-        let overlays = self
-            .query_overlay_registry(&query, QueryKind::RejectedVersions)
-            .await?;
-        if overlays.is_empty() {
+        let entries = if provider_id.is_some() {
+            self.query_overlay_registry(&query, QueryKind::RejectedVersions)
+                .await?
+        } else {
+            Vec::new()
+        };
+        if entries.is_empty() {
             // The precise query checks the requested version alone. A primary
             // prerelease must also satisfy the original manifest requirement.
             query.set_source_id(dep.source_id());
@@ -456,7 +460,7 @@ impl PackageRegistry<'_> {
             anyhow::bail!("no matching release for `{name}@{version}`");
         }
 
-        for entry in overlays {
+        for entry in entries {
             match check_overlay(self, primary, dep, &entry).await? {
                 OverlayEligibility::Eligible => return Ok(entry),
                 OverlayEligibility::Ineligible => continue,
@@ -465,7 +469,7 @@ impl PackageRegistry<'_> {
                     anyhow::bail!(
                         "`{name}@{version}` exists in both `{}` and `{}`",
                         dep.source_id().url(),
-                        provider_id.url()
+                        entry.package_id().source_id().url()
                     );
                 }
             }
@@ -621,16 +625,18 @@ impl PackageRegistry<'_> {
         primary: &dyn Source,
         f: &mut dyn FnMut(IndexSummary),
     ) -> CargoResult<()> {
-        let Some(provider_id) = self.resolve_overlay_provider(dep.source_id()).await? else {
-            return query_with_context(primary, dep, QueryKind::Exact, f).await;
-        };
+        let provider = self.resolve_overlay_provider(dep.source_id()).await?;
         if let Some(version) = self.precise_overlay_for(dep) {
             let entry = self
-                .query_precise_with_overlays(provider_id, dep, primary, version)
+                .query_precise_with_overlays(provider, dep, primary, version)
                 .await?;
             f(entry);
             return Ok(());
         }
+
+        let Some(provider_id) = provider else {
+            return query_with_context(primary, dep, QueryKind::Exact, f).await;
+        };
 
         if let Some(previous) = self.overlay_only.get(&dep.package_name()) {
             match self

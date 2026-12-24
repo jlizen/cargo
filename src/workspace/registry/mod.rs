@@ -284,7 +284,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             None => (id.source_id(), id.version().clone()),
         };
         let source = source.with_precise_registry_version(id.name(), from, precise)?;
-        if self.source_config.overlay_provider(source).is_some() {
+        if self.source_config.overlay_provider(source).is_some()
+            || self.source_config.should_discover_overlay(source)
+        {
             return Ok(self.defer_precise_overlay(id, source));
         }
         Ok(source)

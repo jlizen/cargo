@@ -424,6 +424,20 @@ fn refreshed_index_stops_new_overlays_from_old_provider() {
 }
 
 #[cargo_test]
+fn overlay_only_uses_the_advertised_registry_for_an_exact_pin() {
+    let (_primary, p) = setup();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
+    );
+    p.cargo("generate-lockfile").run();
+    assert_upstream(&p);
+    cargo(&p, "update --overlay-only").run();
+    assert_upstream(&p);
+    cargo(&p, "check --locked").run();
+}
+
+#[cargo_test]
 fn packaging_skips_the_advertised_registry() {
     let (_primary, p) = setup();
     p.change_file(

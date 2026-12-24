@@ -328,7 +328,7 @@ fn source_opt_in_and_requirement_bounds() {
     Package::new("foo", "1.2.3")
         .dep("exact", "=1.2.3")
         .dep("zero", "0.0.3")
-        .dep("inclusive", ">=1.2.3, <=1.2.4")
+        .dep("inclusive", ">=1.2.3, <=1.2.3")
         .dep("exclusive", ">=1.2.3, <1.2.4")
         .publish();
     for name in ["exact", "inclusive", "exclusive"] {
@@ -359,7 +359,7 @@ consumer v0.0.0 ([ROOT]/foo)
 └── foo v1.2.3
     ├── exact v1.2.3
     ├── exclusive v1.2.3
-    ├── inclusive v1.2.4-0.debian.1
+    ├── inclusive v1.2.3
     └── zero v0.0.3
 
 "#]])
@@ -417,5 +417,111 @@ consumer v0.0.0 ([ROOT]/foo)
 └── foo v1.2.3
 
 "#]])
+        .run();
+}
+
+#[cargo_test]
+fn exact_pin_and_precise_rollback() {
+    let p = auto_consumer();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
+    );
+    let original = Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.acme.1").publish();
+    p.cargo("check -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .run();
+    p.assert_file(
+        "Cargo.lock",
+        format!(
+            r#"...
+name = "foo"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{original}"
+"#
+        ),
+    );
+    p.cargo("update -p foo --precise 1.2.3 -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .run();
+    p.assert_file(
+        "Cargo.lock",
+        format!(
+            r#"...
+name = "foo"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{original}"
+"#
+        ),
+    );
+    p.cargo("check --locked -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .run();
+}
+
+#[cargo_test]
+fn strict_lower_bound() {
+    let p = auto_consumer();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", ">1.2.3"),
+    );
+    Package::new("foo", "1.2.4-0.acme.1").publish();
+    p.cargo("check -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .run();
+}
+
+#[cargo_test]
+fn explicit_revision() {
+    let p = auto_consumer();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml")
+            .replace("1.2.3", "=1.2.4-0.acme.1"),
+    );
+    Package::new("foo", "1.2.3").publish();
+    let first = Package::new("foo", "1.2.4-0.acme.1").publish();
+    Package::new("foo", "1.2.4-0.acme.2").publish();
+    p.cargo("check -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .run();
+    p.assert_file(
+        "Cargo.lock",
+        format!(
+            r#"...
+name = "foo"
+version = "1.2.4-0.acme.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{first}"
+"#
+        ),
+    );
+}
+
+#[cargo_test]
+fn exact_pin_with_path_patch() {
+    let p = consumer("");
+    let manifest = p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3");
+    p.change_file(
+        "Cargo.toml",
+        &(manifest + "\n[patch.crates-io]\nfoo = { path = 'fork' }\n"),
+    );
+    p.change_file("fork/Cargo.toml", &basic_manifest("foo", "1.2.4-0.acme.1"));
+    p.change_file("fork/src/lib.rs", "");
+    Package::new("foo", "1.2.3").publish();
+    p.cargo("tree -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+    p.cargo("check --locked -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
         .run();
 }

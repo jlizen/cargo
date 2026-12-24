@@ -270,12 +270,33 @@ fn manual() -> Project {
 fn manual_mode_skips_new_overlays() {
     let p = manual();
     let base = Package::new("foo", "1.2.3").publish();
-    Package::new("foo", "1.2.4-0.fix.1")
+    Package::new("foo", "1.2.4-0.acme.1")
         .alternative(true)
         .publish();
-    run(&p, "check");
+    Package::new("foo", "1.2.4-0.acme.2")
+        .alternative(true)
+        .yanked(true)
+        .publish();
+    let collision = "1.2.4-0.acme.3";
+    Package::new("foo", collision).publish();
+    Package::new("foo", collision).alternative(true).publish();
+    p.cargo("generate-lockfile -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+        .run();
     assert_upstream(&p, "1.2.3", &base);
-    run(&p, "update");
+    p.cargo("update -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
     assert_upstream(&p, "1.2.3", &base);
 }
 

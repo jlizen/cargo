@@ -202,8 +202,8 @@ use tar::{Archive, EntryType};
 use tracing::debug;
 
 use crate::sources::PathSource;
+use crate::sources::config::OverlayPolicy;
 use crate::sources::source::MaybePackage;
-use crate::sources::source::OverlaySelection;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::util::VersionReqMatchMode;
@@ -507,8 +507,8 @@ impl<'gctx> RegistrySource<'gctx> {
     }
 
     /// Configure automatic overlay selection for index queries.
-    pub(crate) fn with_overlay_selection(mut self, selection: Option<OverlaySelection>) -> Self {
-        self.index.overlay_selection = selection;
+    pub(crate) fn with_overlay_policy(mut self, policy: OverlayPolicy) -> Self {
+        self.index.overlay_policy = policy;
         self
     }
 

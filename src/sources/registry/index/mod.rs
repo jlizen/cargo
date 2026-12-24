@@ -36,6 +36,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use crate::sources::config::OverlayPolicy;
 use crate::sources::registry::{LoadResponse, RegistryData};
 use crate::sources::source::OverlaySelection;
 use crate::sources::source::overlay_version_req_mode;
@@ -71,7 +72,7 @@ const INDEX_V_MAX: u32 = 2;
 /// [`HttpRegistry`]: super::http_remote::HttpRegistry
 pub struct RegistryIndex<'gctx> {
     /// Which overlays Cargo can select automatically from this index.
-    pub(super) overlay_selection: Option<OverlaySelection>,
+    pub(super) overlay_policy: OverlayPolicy,
     source_id: SourceId,
     /// Root directory of the index for the registry.
     path: Filesystem,
@@ -268,7 +269,7 @@ impl<'gctx> RegistryIndex<'gctx> {
         gctx: &'gctx GlobalContext,
     ) -> RegistryIndex<'gctx> {
         RegistryIndex {
-            overlay_selection: None,
+            overlay_policy: OverlayPolicy::default(),
             source_id,
             path: path.clone(),
             summaries_cache: RefCell::new(HashMap::default()),
@@ -291,6 +292,21 @@ impl<'gctx> RegistryIndex<'gctx> {
             .checksum()
             .map(|checksum| checksum.to_string())
             .ok_or_else(|| internal(format!("no hash listed for {}", pkg)))?)
+    }
+
+    /// Resolve the source's overlay policy using the registry's advertised
+    /// tag when enabled.
+    async fn resolve_overlay_selection(
+        &self,
+        req: &OptVersionReq,
+        load: &dyn RegistryData,
+    ) -> CargoResult<Option<OverlaySelection>> {
+        let policy = self.overlay_policy;
+        // Locked and precise requests already identify a version.
+        if !policy.discover_registry_tag || req.is_locked() || req.is_precise() {
+            return Ok(policy.selection);
+        }
+        policy.resolve(load.config().await?)
     }
 
     /// Load a list of summaries for `name` package in this registry which
@@ -327,6 +343,7 @@ impl<'gctx> RegistryIndex<'gctx> {
             name: InternedString,
             index: &'a RegistryIndex<'a>,
             req: &'a OptVersionReq,
+            overlay_selection: Option<OverlaySelection>,
             summaries: Rc<Summaries>,
             i: usize,
         }
@@ -337,7 +354,7 @@ impl<'gctx> RegistryIndex<'gctx> {
             fn next(&mut self) -> Option<Self::Item> {
                 while let Some((v, summary)) = self.summaries.versions.get(self.i) {
                     self.i += 1;
-                    let mode = overlay_version_req_mode(v, self.index.overlay_selection);
+                    let mode = overlay_version_req_mode(v, self.overlay_selection);
                     if self.req.matches(v, mode) {
                         match summary.borrow_mut().parse(
                             &self.summaries.raw_data,
@@ -359,6 +376,8 @@ impl<'gctx> RegistryIndex<'gctx> {
             name,
             index: self,
             req,
+            // Resolve the policy here because Iterator::next cannot await tag discovery.
+            overlay_selection: self.resolve_overlay_selection(req, load).await?,
             summaries,
             i: 0,
         })

@@ -117,17 +117,12 @@ fn precise_primary_prerelease_without_an_overlay_registry() {
     let p = setup();
     p.change_file(".cargo/config.toml", "");
     let base = Package::new("foo", "1.2.3").publish();
-    Package::new("foo", "1.2.4-beta.1").publish();
+    let beta = Package::new("foo", "1.2.4-beta.1").publish();
     run(&p, "generate-lockfile");
     assert_upstream(&p, "1.2.3", &base);
-    p.cargo("update -p foo --precise 1.2.4-beta.1 -Zoverlay-registry")
-        .masquerade_as_nightly_cargo(&["overlay-registry"])
-        .with_status(101)
-        .with_stderr_data(str![[r#"
-[UPDATING] `dummy-registry` index
-[ERROR] failed to select a version for the requirement `foo = "^1.2.3"`
-candidate versions found which didn't match: 1.2.4-beta.1
-...
-"#]])
-        .run();
+    run(&p, "update -p foo --precise 1.2.4-beta.1");
+    assert_upstream(&p, "1.2.4-beta.1", &beta);
+    run(&p, "check --locked");
+    run(&p, "update -p foo --precise 1.2.3");
+    assert_upstream(&p, "1.2.3", &base);
 }

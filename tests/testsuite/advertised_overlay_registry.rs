@@ -71,6 +71,22 @@ checksum = "[..]"
     );
 }
 
+#[track_caller]
+fn assert_overlay(p: &Project) {
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "foo"
+version = "1.2.4-0.fix.1"
+source = "registry+https://security.invalid/index.git"
+overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "[..]"
+...
+"#]],
+    );
+}
+
 #[cargo_test]
 fn overlay_registry_alone_ignores_advertisements() {
     let (_primary, p) = setup();
@@ -141,12 +157,15 @@ fn explicit_provider_wins_over_self_reference() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 0 packages to highest compatible versions
+[UPDATING] `alternative` index
+[NOTE] downstream release v1.2.4-0.fix.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zadvertised-overlay-registry` to apply downstream releases
 
 "#]])
         .run();
     assert_upstream(&p);
     cargo(&p, "update").run();
-    assert_upstream(&p);
+    assert_overlay(&p);
     cargo(&p, "check --locked")
         .arg("--config")
         .arg("source.crates-io.overlay='manual'")

@@ -52,8 +52,10 @@ pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
 }
 
 pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoResult<()> {
-    if opts.overlay_only && !opts.gctx.cli_unstable().overlay_registry {
-        anyhow::bail!("`--overlay-only` requires `-Zoverlay-registry`")
+    if opts.overlay_only && !opts.gctx.cli_unstable().overlay_registries_enabled() {
+        anyhow::bail!(
+            "`--overlay-only` requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry`"
+        )
     }
     if opts.recursive && opts.precise.is_some() {
         anyhow::bail!("cannot specify both recursive and precise simultaneously")
@@ -491,8 +493,13 @@ fn report_overlays<'a>(
             )
         })
         .collect();
+    let flag = if ws.gctx().cli_unstable().advertised_overlay_registry {
+        "-Zadvertised-overlay-registry"
+    } else {
+        "-Zoverlay-registry"
+    };
     report.push(Group::with_title(Level::HELP.secondary_title(format!(
-        "run `cargo update{target} --overlay-only -Zoverlay-registry` to apply downstream releases"
+        "run `cargo update{target} --overlay-only {flag}` to apply downstream releases"
     ))));
     ws.gctx().shell().print_report(&report, false)
 }

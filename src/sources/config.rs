@@ -65,9 +65,10 @@ impl<'gctx> SourceConfigMap<'gctx> {
         let mut base = SourceConfigMap::empty(gctx)?;
         let sources: Option<HashMap<String, SourceConfigDef>> = gctx.get(["source"])?;
         if let Some(sources) = sources {
+            let unstable = gctx.cli_unstable();
             let mut overlay = None;
             for (key, mut value) in sources {
-                if gctx.cli_unstable().overlay_registry
+                if unstable.overlay_registries_enabled()
                     && let Some(target) = value.overlay_with.take()
                 {
                     anyhow::ensure!(overlay.is_none(), "only one overlay registry is supported");

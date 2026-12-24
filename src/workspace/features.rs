@@ -1253,6 +1253,10 @@ fn parse_gitoxide(
 }
 
 impl CliUnstable {
+    pub(crate) fn overlay_registries_enabled(&self) -> bool {
+        self.overlay_registry || self.advertised_overlay_registry
+    }
+
     /// Parses `-Z` flags from the command line, and returns messages that warn
     /// if any flag has already been stabilized.
     pub fn parse(

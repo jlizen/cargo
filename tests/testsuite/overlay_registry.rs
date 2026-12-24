@@ -262,14 +262,14 @@ fn manual() -> Project {
 #[cargo_test]
 fn manual_mode_skips_new_overlays() {
     let p = manual();
-    Package::new("foo", "1.2.3").publish();
-    let first = Package::new("foo", "1.2.4-0.fix.1")
+    let base = Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.fix.1")
         .alternative(true)
         .publish();
     run(&p, "check");
-    assert_overlay(&p, "1.2.4-0.fix.1", &first);
+    assert_upstream(&p, "1.2.3", &base);
     run(&p, "update");
-    assert_overlay(&p, "1.2.4-0.fix.1", &first);
+    assert_upstream(&p, "1.2.3", &base);
 }
 
 #[cargo_test]
@@ -284,14 +284,14 @@ fn manual_update_keeps_locked_overlay_until_newer_upstream_release() {
         .masquerade_as_nightly_cargo(&["overlay-registry"])
         .run();
     assert_overlay(&p, "1.2.4-0.fix.1", &first);
-    let second = Package::new("foo", "1.2.4-0.fix.2")
+    Package::new("foo", "1.2.4-0.fix.2")
         .alternative(true)
         .publish();
     run(&p, "check --locked");
     run(&p, "update -p foo");
-    assert_overlay(&p, "1.2.4-0.fix.2", &second);
+    assert_overlay(&p, "1.2.4-0.fix.1", &first);
     run(&p, "update");
-    assert_overlay(&p, "1.2.4-0.fix.2", &second);
+    assert_overlay(&p, "1.2.4-0.fix.1", &first);
     let upstream = Package::new("foo", "1.2.4").publish();
     run(&p, "update");
     assert_upstream(&p, "1.2.4", &upstream);
@@ -1058,6 +1058,13 @@ fn exact_overlay_requirement_selects_one_revision() {
     run(&p, "check");
     assert_overlay(&p, version, &checksum);
     run(&p, "check --locked");
+
+    std::fs::remove_file(p.root().join("Cargo.lock")).unwrap();
+    p.cargo("check -Zoverlay-registry --config")
+        .arg("source.crates-io.overlay='manual'")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .run();
+    assert_overlay(&p, version, &checksum);
 }
 
 #[cargo_test]

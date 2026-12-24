@@ -114,6 +114,9 @@ pub struct PackageRegistry<'gctx> {
 
     /// Locked downstream releases and the registries named by their dependents.
     locked_overlays: overlays::LockedOverlays,
+    /// In manual mode, these revisions can compete with upstream releases
+    /// during an update without admitting new overlays.
+    retained_overlays: HashMap<InternedString, Vec<PackageId>>,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -208,6 +211,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
             locked_overlays: HashMap::default(),
+            retained_overlays: HashMap::default(),
             source_config,
             patches: HashMap::default(),
             patches_locked: false,

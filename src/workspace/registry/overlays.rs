@@ -1,6 +1,7 @@
 //! Resolve overlays and record their upstream registries in the lockfile.
 
 use super::{InternedString, Kind, LockedMap, PackageRegistry, query_with_context};
+use crate::context::OverlayMode;
 use crate::resolver::Resolve;
 use crate::sources::IndexSummary;
 use crate::sources::source::{QueryKind, Source};
@@ -145,13 +146,14 @@ async fn check_overlay(
 }
 
 impl PackageRegistry<'_> {
-    /// Register overlays for dependencies that stay locked.
+    /// Keep locked revisions separate from those eligible for a manual update.
     pub(crate) fn register_previous_overlays(
         &mut self,
         previous: Option<&Resolve>,
         keep: &dyn Fn(&PackageId) -> bool,
     ) {
         self.locked_overlays.clear();
+        self.retained_overlays.clear();
         let Some(previous) = previous else {
             return;
         };
@@ -163,6 +165,13 @@ impl PackageRegistry<'_> {
                     .entry(id.name())
                     .or_default()
                     .push((id, primary));
+            } else if self.source_config.overlay_mode == Some(OverlayMode::Manual)
+                && self.source_config.overlay_provider(primary) == Some(id.source_id())
+            {
+                self.retained_overlays
+                    .entry(id.name())
+                    .or_default()
+                    .push(id);
             }
         }
     }
@@ -255,11 +264,31 @@ impl PackageRegistry<'_> {
         // checks before we can pass them to the resolver.
         query_with_context(primary, dep, QueryKind::Exact, f).await?;
         let name = dep.package_name();
-        let query = Dependency::parse(name, None, provider_id)?;
+        let pinned = dep.version_req().is_overlay_pin();
+        let restrict_to = match self.source_config.overlay_mode.unwrap_or(OverlayMode::Auto) {
+            OverlayMode::Auto => None,
+            OverlayMode::Manual if pinned => None,
+            OverlayMode::Manual => {
+                // Keep locked overlays eligible without opting into newer revisions.
+                let Some(ids) = self.retained_overlays.get(&name) else {
+                    return Ok(());
+                };
+                Some(ids)
+            }
+        };
+
+        let query = if pinned {
+            dep.clone().map_source(dep.source_id(), provider_id)
+        } else {
+            Dependency::parse(name, None, provider_id)?
+        };
         let overlays = self
             .query_overlay_registry(&query, QueryKind::Exact)
             .await?;
         for entry in overlays {
+            if restrict_to.is_some_and(|ids| !ids.contains(&entry.package_id())) {
+                continue;
+            }
             if let OverlayEligibility::Eligible = check_overlay(primary, dep, &entry).await? {
                 f(entry);
             }

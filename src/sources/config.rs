@@ -187,6 +187,11 @@ impl<'gctx> SourceConfigMap<'gctx> {
         (self.id2name.get(&id)? == name).then_some(*provider)
     }
 
+    /// Whether any primary registry has an overlay registry.
+    pub(crate) fn has_overlay(&self) -> bool {
+        self.configured_overlay.is_some()
+    }
+
     /// Follow `replace-with` to the final source name and ID without loading it.
     fn resolve_replacement<'a>(&'a self, orig_name: &'a str) -> CargoResult<(&'a str, SourceId)> {
         let mut name = orig_name;

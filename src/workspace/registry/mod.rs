@@ -9,6 +9,8 @@
 //! The former is just one kind of source,
 //! while the latter involves operations on the registry Web API.
 
+mod overlays;
+
 use std::cell::RefCell;
 
 use anyhow::Context as _;
@@ -109,6 +111,9 @@ pub struct PackageRegistry<'gctx> {
     /// This is constructed via [`PackageRegistry::register_lock`].
     /// See also [`LockedMap`].
     locked: LockedMap,
+
+    /// Locked downstream releases and the registries named by their dependents.
+    locked_overlays: overlays::LockedOverlays,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -202,6 +207,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             overrides: RefCell::new(Vec::new()),
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
+            locked_overlays: HashMap::default(),
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -504,10 +510,12 @@ impl<'gctx> PackageRegistry<'gctx> {
         assert!(!self.patches_locked);
 
         let mode = self.gctx.version_req_match_mode();
+        let patches = &self.patches_available;
+        let overlays = &self.locked_overlays;
         for summaries in self.patches.values_mut() {
             for summary in summaries {
                 debug!("locking patch {:?}", summary);
-                *summary = lock(&self.locked, &self.patches_available, summary.clone(), mode);
+                *summary = overlays::lock(&self.locked, patches, overlays, summary.clone(), mode);
             }
         }
         self.patches_locked = true;
@@ -596,7 +604,13 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn lock(&self, summary: Summary) -> Summary {
         assert!(self.patches_locked);
         let mode = self.gctx.version_req_match_mode();
-        lock(&self.locked, &self.patches_available, summary, mode)
+        overlays::lock(
+            &self.locked,
+            &self.patches_available,
+            &self.locked_overlays,
+            summary,
+            mode,
+        )
     }
 
     fn warn_bad_override(
@@ -712,6 +726,9 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             );
         }
 
+        let redirected = self.redirect_locked_overlay(dep)?;
+        let dep = redirected.as_ref().unwrap_or(dep);
+
         // Ensure the requested source_id is loaded
         self.ensure_loaded(dep.source_id(), Kind::Normal)
             .with_context(|| {
@@ -742,6 +759,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                 // then we skip this `summary`.
                 let locked = &self.locked;
                 let all_patches = &self.patches_available;
+                let overlays = &self.locked_overlays;
                 let mode = self.gctx.version_req_match_mode();
                 let callback = &mut |summary: IndexSummary| {
                     for patch in patches.iter() {
@@ -750,8 +768,9 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                             return;
                         }
                     }
-                    let summary =
-                        summary.map_summary(|summary| lock(locked, all_patches, summary, mode));
+                    let summary = summary.map_summary(|summary| {
+                        overlays::lock(locked, all_patches, overlays, summary, mode)
+                    });
                     f(summary)
                 };
                 return query_with_context(&*source, dep, kind, callback).await;

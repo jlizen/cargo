@@ -483,6 +483,11 @@ Suppose `vendor` contains `foo` version `1.2.3` and its overlay
 `1.2.4-0.acme.1`. With `foo = "1.2.3"` and no lockfile,
 Cargo selects the overlay.
 
+### Exact version requirements {#overlay-exact-version-requirements}
+
+`foo = "=1.2.3"` accepts both `1.2.3` and eligible overlays for that version.
+Use `foo = "=1.2.4-0.acme.1"` to require that specific revision.
+
 In the default `"manual"` mode, `cargo update -Zoverlay-convention` keeps the locked
 overlay eligible and can select a newer stable release. It won't automatically
 adopt a later overlay revision.

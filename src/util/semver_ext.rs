@@ -66,6 +66,15 @@ fn matches_overlay_pattern(patch: u64, pre: &Prerelease) -> bool {
             .is_some_and(has_overlay_label)
 }
 
+/// A stable x.y.z release is overlaid as `x.y.(z + 1)-0.<letters>[.*]`.
+fn upstream_version(version: &Version) -> Version {
+    if is_overlay(version) {
+        Version::new(version.major, version.minor, version.patch - 1)
+    } else {
+        version.clone()
+    }
+}
+
 /// Controls how a version requirement is matched.
 #[derive(Clone, Copy, Debug)]
 pub enum VersionReqMatchMode {
@@ -73,6 +82,8 @@ pub enum VersionReqMatchMode {
     Default,
     /// Additionally match SemVer-compatible pre-release versions.
     Prerelease,
+    /// Match ordinary requirements against the upstream base of an overlay.
+    Overlay,
 }
 
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
@@ -168,7 +179,16 @@ impl OptVersionReq {
             OptVersionReq::Any => true,
             OptVersionReq::Req(req) => match mode {
                 VersionReqMatchMode::Default => req.matches(version),
-                VersionReqMatchMode::Prerelease => {
+                VersionReqMatchMode::Overlay
+                    if is_overlay(version)
+                        && !req.comparators.iter().any(|c| {
+                            c.patch
+                                .is_some_and(|patch| matches_overlay_pattern(patch, &c.pre))
+                        }) =>
+                {
+                    req.matches(&upstream_version(version))
+                }
+                VersionReqMatchMode::Prerelease | VersionReqMatchMode::Overlay => {
                     req.matches(version)
                         || (version.is_prerelease() && req.matches_prerelease(version))
                 }

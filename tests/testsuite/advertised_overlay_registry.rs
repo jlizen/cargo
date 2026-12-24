@@ -428,6 +428,24 @@ fn refreshed_index_stops_new_overlays_from_old_provider() {
 }
 
 #[cargo_test]
+fn precise_update_uses_the_advertised_provider() {
+    let (_primary, p) = setup();
+    p.cargo("generate-lockfile").run();
+    let upstream = p.read_lockfile();
+    Package::new("foo", "1.2.4").publish();
+
+    cargo(&p, "update -p foo --precise 1.2.4-0.fix.1")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]no matching package[..]
+...
+"#]])
+        .run();
+    assert_eq!(p.read_lockfile(), upstream);
+}
+
+#[cargo_test]
 fn overlay_only_uses_the_advertised_registry_for_an_exact_pin() {
     let (_primary, p) = setup();
     p.change_file(

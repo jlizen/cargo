@@ -777,6 +777,52 @@ fn overlay_only_requires_opt_in_and_a_lockfile() {
 }
 
 #[cargo_test]
+fn tag_is_not_an_overlay_mode() {
+    let p = consumer("[source.crates-io]\noverlay = 'tag'");
+    p.cargo("generate-lockfile -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[ERROR] error in [ROOT]/foo/.cargo/config.toml: could not load config key `source.crates-io.overlay`
+
+Caused by:
+  unknown variant `tag`, expected `auto` or `manual`
+
+"#]])
+        .run();
+}
+
+fn mixed_registry() {
+    for version in [
+        "1.2.3",
+        "1.2.4-0.debian.1",
+        "1.2.4-0.debianish.1",
+        "1.2.4-0.ubuntu.1",
+        "1.2.4-debian.1",
+    ] {
+        Package::new("foo", version).publish();
+    }
+}
+
+fn auto_without_tag() -> Project {
+    mixed_registry();
+    auto_consumer()
+}
+
+#[cargo_test]
+fn shared_prefix_accepts_any_distribution() {
+    let p = auto_without_tag();
+    p.cargo("tree -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.4-0.ubuntu.1
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
 fn report_available_overlay_in_manual_mode() {
     let p = consumer("");
     Package::new("foo", "1.2.3").publish();

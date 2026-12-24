@@ -760,7 +760,7 @@ fn overlay_only_requires_opt_in_and_a_lockfile() {
     p.cargo("update --overlay-only")
         .with_status(101)
         .with_stderr_data(str![[r#"
-[ERROR] `--overlay-only` requires `-Zoverlay-convention` or `-Zoverlay-tag`
+[ERROR] `--overlay-only` requires `-Zoverlay-convention`, `-Zoverlay-tag` or `-Zadvertised-overlay-tag`
 
 "#]])
         .run();

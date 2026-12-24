@@ -867,6 +867,7 @@ unstable_cli_options!(
     // All other unstable features.
     // Please keep this list lexicographically ordered.
     advanced_env: bool,
+    advertised_overlay_tag: bool = ("Select overlays by a registry-advertised tag"),
     any_build_script_metadata: bool = ("Allow any build script to specify env vars via cargo::metadata=key=value"),
     avoid_dev_deps: bool = ("Avoid installing dev-dependencies if possible"),
     binary_dep_depinfo: bool = ("Track changes to dependency artifacts"),
@@ -1255,7 +1256,7 @@ fn parse_gitoxide(
 impl CliUnstable {
     /// Whether Cargo can match overlays, independent of per-source selection.
     pub(crate) fn overlays_enabled(&self) -> bool {
-        self.overlay_convention || self.overlay_tag
+        self.overlay_convention || self.overlay_tag || self.advertised_overlay_tag
     }
 
     /// Parses `-Z` flags from the command line, and returns messages that warn
@@ -1428,6 +1429,7 @@ impl CliUnstable {
             // Unstable features
             // Sorted alphabetically:
             "advanced-env" => self.advanced_env = parse_empty(k, v)?,
+            "advertised-overlay-tag" => self.advertised_overlay_tag = parse_empty(k, v)?,
             "any-build-script-metadata" => self.any_build_script_metadata = parse_empty(k, v)?,
             "avoid-dev-deps" => self.avoid_dev_deps = parse_empty(k, v)?,
             "binary-dep-depinfo" => self.binary_dep_depinfo = parse_empty(k, v)?,

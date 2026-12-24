@@ -147,6 +147,7 @@ mod offline;
 mod old_cargos;
 mod open_namespaces;
 mod overlay_convention;
+mod overlay_registry;
 mod owner;
 mod package;
 mod package_features;

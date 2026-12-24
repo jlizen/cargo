@@ -138,6 +138,7 @@ pub struct RegistryBuilder {
     token: Option<String>,
     /// If set, the registry requires authorization for all operations.
     auth_required: bool,
+    overlay_tag: Option<String>,
     /// If set, serves the index over http.
     http_index: bool,
     /// If set, serves the API over http.
@@ -209,6 +210,7 @@ impl RegistryBuilder {
             alternative: None,
             token: None,
             auth_required: false,
+            overlay_tag: None,
             http_index: false,
             http_api: false,
             api: true,
@@ -219,6 +221,13 @@ impl RegistryBuilder {
             delayed_index_update: 0,
             credential_provider: None,
         }
+    }
+
+    /// Advertise an overlay tag in the registry’s `config.json`.
+    #[must_use]
+    pub fn overlay_tag(mut self, tag: &str) -> Self {
+        self.overlay_tag = Some(tag.to_owned());
+        self
     }
 
     /// Adds a custom HTTP response for a specific url
@@ -471,11 +480,16 @@ impl RegistryBuilder {
         } else {
             String::new()
         };
+        let tag = self
+            .overlay_tag
+            .as_deref()
+            .map(|tag| format!(r#","overlay-tag":{}"#, serde_json::json!(tag)))
+            .unwrap_or_default();
         // Initialize a new registry.
         repo(&registry.path)
             .file(
                 "config.json",
-                &format!(r#"{{"dl":"{}"{api}{auth}}}"#, registry.dl_url),
+                &format!(r#"{{"dl":"{}"{api}{auth}{tag}}}"#, registry.dl_url),
             )
             .build();
         fs::create_dir_all(api_path.join("api/v1/crates")).unwrap();

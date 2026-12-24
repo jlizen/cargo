@@ -870,7 +870,7 @@ consumer v0.0.0 ([ROOT]/foo)
         .masquerade_as_nightly_cargo(&["overlay-tag"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.3
+└── foo v1.2.4-0.debian.1
 
 "#]])
         .run();
@@ -910,7 +910,7 @@ fn dotted_tag_takes_precedence_over_shared_prefix() {
         .masquerade_as_nightly_cargo(&["overlay-convention", "overlay-tag"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.4-0.debian.2
+└── foo v1.2.4-0.debian.1.ubuntu.2
 
 "#]])
         .run();
@@ -922,6 +922,12 @@ fn invalid_overlay_tag() {
     let p = consumer("[registries.dummy-registry]\noverlay-tag = 'dev3'");
     p.cargo("generate-lockfile -Zoverlay-tag")
         .masquerade_as_nightly_cargo(&["overlay-tag"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]expected a SemVer prerelease with a letters-only first identifier for `overlay-tag`, found `dev3`
+...
+"#]])
         .run();
 }
 
@@ -1138,6 +1144,8 @@ fn manual_notice_respects_local_tag() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
+[NOTE] downstream release v1.2.4-0.debian.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-tag` to apply downstream releases
 
 "#]])
         .run();
@@ -1233,6 +1241,7 @@ fn report_automatic_downstream_release_with_overlay_tag() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
+[ADDING] foo v1.2.4-0.debian.1 (downstream release) (available: v1.2.4-debian.1)
 
 "#]])
         .run();

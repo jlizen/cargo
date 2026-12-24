@@ -49,21 +49,23 @@ impl VersionReqExt for VersionReq {
 const OVERLAY_PREFIX: &str = "0.";
 
 /// The first identifier after `0.` must consist of ASCII letters.
-fn has_overlay_label(tag: &str) -> bool {
+pub(crate) fn has_overlay_label(tag: &str) -> bool {
     let label = tag.split_once('.').map_or(tag, |(label, _)| label);
     !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 /// Recognize the overlay version pattern independently of source configuration.
 pub(crate) fn is_overlay(version: &Version) -> bool {
-    matches_overlay_pattern(version.patch, &version.pre)
+    overlay_suffix(version.patch, &version.pre).is_some()
 }
 
-fn matches_overlay_pattern(patch: u64, pre: &Prerelease) -> bool {
-    patch > 0
-        && pre
-            .strip_prefix(OVERLAY_PREFIX)
-            .is_some_and(has_overlay_label)
+/// Return the identifiers after `0.` when `patch` is nonzero.
+pub(crate) fn overlay_suffix(patch: u64, pre: &Prerelease) -> Option<&str> {
+    if patch == 0 {
+        return None;
+    }
+    pre.strip_prefix(OVERLAY_PREFIX)
+        .filter(|tag| has_overlay_label(tag))
 }
 
 /// A stable x.y.z release is overlaid as `x.y.(z + 1)-0.<letters>[.*]`.
@@ -212,7 +214,7 @@ impl OptVersionReq {
                     if is_overlay(version)
                         && !req.comparators.iter().any(|c| {
                             c.patch
-                                .is_some_and(|patch| matches_overlay_pattern(patch, &c.pre))
+                                .is_some_and(|patch| overlay_suffix(patch, &c.pre).is_some())
                         }) =>
                 {
                     req.matches(&upstream_version(version))

@@ -890,32 +890,35 @@ consumer v0.0.0 ([ROOT]/foo)
 }
 
 #[cargo_test]
-fn update_without_local_tag() {
+fn update_without_tag() {
     mixed_registry();
     let p = consumer("");
-    let cargo = |cmd: &str| {
-        let mut cmd = p.cargo(cmd);
-        cmd.arg("-Zoverlay-tag")
-            .masquerade_as_nightly_cargo(&["overlay-tag", "overlay-convention"]);
-        cmd
-    };
-    let assert_locked = |version: &str| {
-        cargo("tree --locked -p foo")
-            .with_stdout_data(format!("foo v{version}\n"))
-            .run();
-    };
+    p.cargo("generate-lockfile").run();
 
-    cargo("generate-lockfile").run();
-    for mode in ["manual", "auto"] {
-        p.change_file(
-            ".cargo/config.toml",
-            &format!("[registries.dummy-registry]\noverlay = '{mode}'"),
-        );
-        cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
-        cargo("update -Zoverlay-convention").run();
-        assert_locked("1.2.4-0.ubuntu.1");
-        cargo("update").run();
-        assert_locked("1.2.3");
+    for flag in ["overlay-tag", "advertised-overlay-tag"] {
+        let cargo = |cmd: &str| {
+            let mut cmd = p.cargo(cmd);
+            cmd.arg(format!("-Z{flag}"))
+                .masquerade_as_nightly_cargo(&[flag, "overlay-convention"]);
+            cmd
+        };
+        let assert_locked = |version: &str| {
+            cargo("tree --locked -p foo")
+                .with_stdout_data(format!("foo v{version}\n"))
+                .run();
+        };
+
+        for mode in ["manual", "auto"] {
+            p.change_file(
+                ".cargo/config.toml",
+                &format!("[registries.dummy-registry]\noverlay = '{mode}'"),
+            );
+            cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
+            cargo("update -Zoverlay-convention").run();
+            assert_locked("1.2.4-0.ubuntu.1");
+            cargo("update").run();
+            assert_locked("1.2.3");
+        }
     }
 }
 
@@ -1034,6 +1037,200 @@ fn invalid_overlay_tag() {
 [..]expected a SemVer prerelease with a letters-only first identifier for `overlay-tag`, found `dev3`
 ...
 "#]])
+        .run();
+}
+
+#[cargo_test]
+fn advertised_tag_requires_opt_in_and_keeps_locked_revision() {
+    let _registry = RegistryBuilder::new()
+        .http_index()
+        .overlay_tag("debian")
+        .build();
+    mixed_registry();
+    let p = consumer("");
+    p.cargo("tree -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+    p.change_file(
+        ".cargo/config.toml",
+        "[registries.dummy-registry]\noverlay = 'auto'",
+    );
+    p.cargo("update -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .run();
+    p.cargo("tree --locked -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+    p.change_file(".cargo/config.toml", "");
+    Package::new("foo", "1.2.4-0.debian.2").publish();
+    p.cargo("update -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .run();
+    p.cargo("tree --frozen -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn manual_update_with_advertised_tag() {
+    let _registry = RegistryBuilder::new()
+        .http_index()
+        .overlay_tag("debian")
+        .build();
+    mixed_registry();
+    let p = consumer("");
+    let cargo = |cmd: &str| {
+        let mut cmd = p.cargo(cmd);
+        cmd.arg("-Zadvertised-overlay-tag")
+            .masquerade_as_nightly_cargo(&["advertised-overlay-tag"]);
+        cmd
+    };
+    let assert_locked = |version: &str| {
+        cargo("tree --locked -p foo")
+            .with_stdout_data(format!("foo v{version}\n"))
+            .run();
+    };
+
+    cargo("generate-lockfile").run();
+    cargo("update --overlay-only").run();
+    assert_locked("1.2.3");
+    for config in ["", "[registries.dummy-registry]\noverlay = 'manual'"] {
+        p.change_file(".cargo/config.toml", config);
+        cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
+        assert_locked("1.2.4-0.ubuntu.1");
+        cargo("update foo").run();
+        assert_locked("1.2.3");
+    }
+
+    p.change_file(
+        ".cargo/config.toml",
+        "[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'ubuntu'",
+    );
+    cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
+    cargo("update --offline").run();
+    assert_locked("1.2.3");
+}
+
+#[cargo_test]
+fn advertised_tag_change_applies_on_update() {
+    use cargo_test_support::git;
+    use cargo_test_support::registry::registry_path;
+    use std::fs;
+
+    let _registry = RegistryBuilder::new().overlay_tag("ubuntu").build();
+    let p = auto_without_local_tag();
+    let cargo = |cmd: &str| {
+        let mut cmd = p.cargo(cmd);
+        cmd.arg("-Zadvertised-overlay-tag")
+            .masquerade_as_nightly_cargo(&["advertised-overlay-tag"]);
+        cmd
+    };
+
+    cargo("tree -p foo").with_stdout_data("foo v1.2.3\n").run();
+
+    let config = registry_path().join("config.json");
+    let contents = fs::read_to_string(&config).unwrap();
+    fs::write(config, contents.replace(r#""ubuntu""#, r#""debian""#)).unwrap();
+    let repo = git2::Repository::open(registry_path()).unwrap();
+    git::add(&repo);
+    git::commit(&repo);
+    Package::new("foo", "1.2.4-0.ubuntu.2").publish();
+
+    cargo("tree --locked -p foo")
+        .with_stdout_data("foo v1.2.3\n")
+        .run();
+
+    cargo("update --offline").run();
+    cargo("tree --frozen -p foo")
+        .with_stdout_data("foo v1.2.3\n")
+        .run();
+
+    cargo("update").run();
+    cargo("tree --locked -p foo")
+        .with_stdout_data("foo v1.2.3\n")
+        .run();
+}
+
+#[cargo_test]
+fn local_tag_overrides_advertised_tag() {
+    let _registry = RegistryBuilder::new().overlay_tag("ubuntu").build();
+    mixed_registry();
+    let p = consumer("[registries.dummy-registry]\noverlay-tag = 'debian'");
+    p.cargo("tree -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn advertised_tag_overrides_shared_prefix() {
+    let _registry = RegistryBuilder::new().overlay_tag("debian").build();
+    Package::new("foo", "1.2.3").dep("bar", "~1.2.3").publish();
+    Package::new("bar", "1.2.4-0.debian.1").publish();
+    Package::new("bar", "1.2.4-0.ubuntu.1").publish();
+    let p = auto_consumer();
+    p.cargo("tree -Zadvertised-overlay-tag -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag", "overlay-convention"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+    └── bar v1.2.4-0.ubuntu.1
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn missing_advertised_tag_requires_explicit_fallback() {
+    let p = auto_without_local_tag();
+    p.cargo("tree -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+    p.cargo("update -Zadvertised-overlay-tag -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag", "overlay-convention"])
+        .run();
+    p.cargo("tree --locked -Zadvertised-overlay-tag -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag", "overlay-convention"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.4-0.ubuntu.1
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn invalid_advertised_tag_only_fails_when_used() {
+    let _registry = RegistryBuilder::new().overlay_tag("").build();
+    Package::new("foo", "1.2.3").publish();
+    let p = auto_consumer();
+    p.cargo("tree").run();
+    p.cargo("update -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
         .run();
 }
 
@@ -1310,6 +1507,82 @@ consumer v0.0.0 ([ROOT]/foo)
 }
 
 #[cargo_test]
+fn manual_notice_respects_advertised_tag() {
+    let (tx, requests) = std::sync::mpsc::channel();
+    let _registry = RegistryBuilder::new()
+        .add_responder("/index/config.json", move |req, server| {
+            tx.send(()).unwrap();
+            server.index(req)
+        })
+        .http_index()
+        .overlay_tag("debian")
+        .build();
+    mixed_registry();
+    let p = consumer("");
+    p.cargo("generate-lockfile -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+        .run();
+    // The diagnostic reuses the registry configuration read for the index.
+    assert_eq!(requests.try_iter().count(), 1);
+    p.cargo("update -p foo@1.2.3 --overlay-only -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+    p.cargo("tree --locked -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn manual_notice_prefers_a_local_tag_and_keeps_all_flags() {
+    let _registry = RegistryBuilder::new().overlay_tag("ubuntu").build();
+    mixed_registry();
+    let p = consumer("[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'debian'");
+    let flags = [
+        "advertised-overlay-tag",
+        "overlay-tag",
+        "overlay-convention",
+    ];
+    p.cargo("generate-lockfile -Zadvertised-overlay-tag -Zoverlay-tag -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&flags)
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+[NOTE] downstream release v1.2.4-0.debian.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention -Zoverlay-tag -Zadvertised-overlay-tag` to apply downstream releases
+
+"#]])
+        .run();
+    p.cargo(
+        "update -p foo@1.2.3 --overlay-only -Zoverlay-convention -Zoverlay-tag -Zadvertised-overlay-tag",
+    )
+    .masquerade_as_nightly_cargo(&flags)
+    .run();
+    p.cargo("tree --locked -Zoverlay-convention -Zoverlay-tag -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&flags)
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.4-0.debian.1
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
 fn invalid_tag_does_not_break_manual_reporting() {
     mixed_registry();
     let p = consumer("[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'bad..tag'");
@@ -1371,6 +1644,21 @@ fn report_automatic_downstream_release_with_overlay_tag() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
 [ADDING] foo v1.2.4-0.debian.1 (downstream release) (available: v1.2.4-debian.1)
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn report_automatic_downstream_release_with_advertised_overlay_tag() {
+    let _registry = RegistryBuilder::new().overlay_tag("debian").build();
+    mixed_registry();
+    let p = auto_consumer();
+    p.cargo("generate-lockfile -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-tag"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
 
 "#]])
         .run();

@@ -1,6 +1,6 @@
 use std::fmt::{self, Display};
 
-use semver::{Comparator, Op, Version, VersionReq};
+use semver::{Comparator, Op, Prerelease, Version, VersionReq};
 
 use super::semver_eval_ext;
 
@@ -46,6 +46,35 @@ impl VersionReqExt for VersionReq {
     }
 }
 
+const OVERLAY_PREFIX: &str = "0.";
+
+/// The first identifier after `0.` must consist of ASCII letters.
+fn has_overlay_label(tag: &str) -> bool {
+    let label = tag.split_once('.').map_or(tag, |(label, _)| label);
+    !label.is_empty() && label.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// Recognize the overlay version pattern independently of source configuration.
+pub(crate) fn is_overlay(version: &Version) -> bool {
+    matches_overlay_pattern(version.patch, &version.pre)
+}
+
+fn matches_overlay_pattern(patch: u64, pre: &Prerelease) -> bool {
+    patch > 0
+        && pre
+            .strip_prefix(OVERLAY_PREFIX)
+            .is_some_and(has_overlay_label)
+}
+
+/// A stable x.y.z release is overlaid as `x.y.(z + 1)-0.<letters>[.*]`.
+pub(crate) fn upstream_version(version: &Version) -> Version {
+    if is_overlay(version) {
+        Version::new(version.major, version.minor, version.patch - 1)
+    } else {
+        version.clone()
+    }
+}
+
 /// Controls how a version requirement is matched.
 #[derive(Clone, Copy, Debug)]
 pub enum VersionReqMatchMode {
@@ -53,6 +82,8 @@ pub enum VersionReqMatchMode {
     Default,
     /// Additionally match SemVer-compatible pre-release versions.
     Prerelease,
+    /// Match ordinary requirements against the upstream base of an overlay.
+    Overlay,
 }
 
 #[derive(PartialEq, Eq, Hash, Clone, Debug)]
@@ -148,7 +179,16 @@ impl OptVersionReq {
             OptVersionReq::Any => true,
             OptVersionReq::Req(req) => match mode {
                 VersionReqMatchMode::Default => req.matches(version),
-                VersionReqMatchMode::Prerelease => {
+                VersionReqMatchMode::Overlay
+                    if is_overlay(version)
+                        && !req.comparators.iter().any(|c| {
+                            c.patch
+                                .is_some_and(|patch| matches_overlay_pattern(patch, &c.pre))
+                        }) =>
+                {
+                    req.matches(&upstream_version(version))
+                }
+                VersionReqMatchMode::Prerelease | VersionReqMatchMode::Overlay => {
                     req.matches(version)
                         || (version.is_prerelease() && req.matches_prerelease(version))
                 }
@@ -208,6 +248,28 @@ mod matches_prerelease {
     use super::OptVersionReq;
     use super::Version;
     use super::VersionReqMatchMode;
+
+    #[test]
+    fn overlay_label() {
+        for version in ["1.2.4-0.dev", "1.2.4-0.Acme.1.rc-2+build"] {
+            assert!(
+                super::is_overlay(&Version::parse(version).unwrap()),
+                "{version}"
+            );
+        }
+        for version in [
+            "1.2.4-0",
+            "1.2.4-0.16.0",
+            "1.2.4-0.dev3",
+            "1.2.4-0.dev-build.1",
+            "1.3.0-0.dev.1",
+        ] {
+            assert!(
+                !super::is_overlay(&Version::parse(version).unwrap()),
+                "{version}"
+            );
+        }
+    }
 
     #[test]
     fn prerelease() {

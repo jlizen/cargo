@@ -683,6 +683,10 @@ impl<'gctx> RegistrySource<'gctx> {
 
 #[async_trait::async_trait(?Send)]
 impl<'gctx> Source for RegistrySource<'gctx> {
+    async fn registry_config(&self) -> CargoResult<Option<RegistryConfig>> {
+        self.config().await
+    }
+
     async fn query(
         &self,
         dep: &Dependency,

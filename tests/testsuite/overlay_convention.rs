@@ -891,6 +891,111 @@ consumer v0.0.0 ([ROOT]/foo)
 }
 
 #[cargo_test]
+fn update_without_local_tag() {
+    mixed_registry();
+    let p = consumer("");
+    let cargo = |cmd: &str| {
+        let mut cmd = p.cargo(cmd);
+        cmd.arg("-Zoverlay-tag")
+            .masquerade_as_nightly_cargo(&["overlay-tag", "overlay-convention"]);
+        cmd
+    };
+    let assert_locked = |version: &str| {
+        cargo("tree --locked -p foo")
+            .with_stdout_data(format!("foo v{version}\n"))
+            .run();
+    };
+
+    cargo("generate-lockfile").run();
+    for mode in ["manual", "auto"] {
+        p.change_file(
+            ".cargo/config.toml",
+            &format!("[registries.dummy-registry]\noverlay = '{mode}'"),
+        );
+        cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
+        cargo("update -Zoverlay-convention").run();
+        assert_locked("1.2.4-0.ubuntu.1");
+        cargo("update").run();
+        assert_locked("1.2.4-0.ubuntu.1");
+    }
+}
+
+#[cargo_test]
+fn manual_tag_update() {
+    for version in [
+        "1.2.3",
+        "1.2.4-0.debian.1",
+        "1.2.4-0.debian.2",
+        "1.2.4-0.ubuntu.1",
+    ] {
+        Package::new("foo", version).local(true).publish();
+    }
+    let p = consumer(
+        r#"
+        [source.crates-io]
+        replace-with = "distribution"
+
+        [source.distribution]
+        local-registry = "../registry"
+        overlay = "manual"
+        overlay-tag = "debian"
+        "#,
+    );
+    let cargo = |cmd: &str| {
+        let mut cmd = p.cargo(cmd);
+        cmd.arg("-Zoverlay-tag")
+            .masquerade_as_nightly_cargo(&["overlay-tag"]);
+        cmd
+    };
+
+    let assert_locked = |version: &str| {
+        cargo("tree --locked -p foo")
+            .with_stdout_data(format!("foo v{version}\n"))
+            .run();
+    };
+
+    cargo("generate-lockfile").run();
+    cargo("update").run();
+    assert_locked("1.2.3");
+
+    cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
+    assert_locked("1.2.4-0.ubuntu.1");
+    cargo("update foo").run();
+    assert_locked("1.2.4-0.ubuntu.1");
+
+    cargo("update foo --precise 1.2.4-0.debian.1").run();
+    cargo("update").run();
+    assert_locked("1.2.4-0.debian.1");
+
+    Package::new("foo", "1.2.4").local(true).publish();
+    cargo("update").run();
+    assert_locked("1.2.4");
+}
+
+#[cargo_test]
+fn overlay_only_respects_local_tag_in_manual_mode() {
+    mixed_registry();
+    let p = consumer("");
+    p.cargo("generate-lockfile").run();
+    for (config, expected) in [
+        ("", "1.2.4-0.ubuntu.1"),
+        (
+            "[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'debian'",
+            "1.2.4-0.ubuntu.1",
+        ),
+    ] {
+        p.change_file(".cargo/config.toml", config);
+        p.cargo("update --overlay-only -Zoverlay-tag")
+            .masquerade_as_nightly_cargo(&["overlay-tag"])
+            .run();
+        p.cargo("tree --locked -p foo -Zoverlay-tag")
+            .masquerade_as_nightly_cargo(&["overlay-tag"])
+            .with_stdout_data(format!("foo v{expected}\n"))
+            .run();
+    }
+}
+
+#[cargo_test]
 fn dotted_tag_takes_precedence_over_shared_prefix() {
     for version in ["1.2.3", "1.2.4-0.debian.1.ubuntu.2", "1.2.4-0.debian.2"] {
         Package::new("foo", version).local(true).publish();

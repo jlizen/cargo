@@ -30,6 +30,7 @@ pub struct UpdateOptions<'a> {
     pub recursive: bool,
     pub dry_run: bool,
     pub workspace: bool,
+    pub overlay_only: bool,
 }
 
 pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
@@ -51,6 +52,9 @@ pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
 }
 
 pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoResult<()> {
+    if opts.overlay_only && !opts.gctx.cli_unstable().overlay_convention {
+        anyhow::bail!("`--overlay-only` requires `-Zoverlay-convention`")
+    }
     if opts.recursive && opts.precise.is_some() {
         anyhow::bail!("cannot specify both recursive and precise simultaneously")
     }
@@ -67,6 +71,7 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
 
     let previous_resolve = match ops::load_pkg_lockfile(ws)? {
         Some(resolve) => resolve,
+        None if opts.overlay_only => anyhow::bail!("applying overlays requires a Cargo.lock file"),
         None => {
             match opts.precise {
                 None => return generate_lockfile(ws),
@@ -155,7 +160,14 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
         registry.add_sources(sources)?;
     }
 
-    if opts.gctx.cli_unstable().overlay_convention {
+    if opts.overlay_only {
+        prepare_overlay_update(
+            &mut registry,
+            &mut to_avoid,
+            &previous_resolve,
+            opts.recursive,
+        )?;
+    } else if opts.gctx.cli_unstable().overlay_convention {
         // Updating a parent also unlocks its dependencies. Keep their overlays
         // eligible unless the user requested a specific version of that package.
         registry.retain_overlays(previous_resolve.iter().filter(|id| {
@@ -205,6 +217,24 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
     } else {
         ops::write_pkg_lockfile(ws, &mut resolve)?;
     }
+    Ok(())
+}
+
+/// Allow overlays only for the upstream versions already in the lockfile.
+fn prepare_overlay_update(
+    registry: &mut PackageRegistry<'_>,
+    targets: &mut HashSet<PackageId>,
+    previous: &Resolve,
+    recursive: bool,
+) -> CargoResult<()> {
+    // Only update registry dependencies. Git revisions can change without
+    // a version bump, and path dependencies have no other versions to select.
+    targets.retain(|id| id.source_id().is_registry() && previous.contains(id));
+    if recursive {
+        // Request an index refresh so we can find new overlays even when the parent is locked.
+        registry.add_sources(targets.iter().map(|id| id.source_id().without_precise()))?;
+    }
+    registry.restrict_to_overlays(targets.iter().copied());
     Ok(())
 }
 

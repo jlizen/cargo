@@ -218,7 +218,14 @@ fn latest_overlay_locks_provider_and_checksum() {
     let checksum = Package::new("foo", "1.2.4-0.fix.2")
         .alternative(true)
         .publish();
-    run(&p, "check");
+    p.cargo("check -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+...
+[ADDING] foo v1.2.4-0.fix.2 (registry `security`) (downstream release)
+...
+"#]])
+        .run();
     let lock = p.read_lockfile();
     assert_overlay(&p, "1.2.4-0.fix.2", &checksum);
     let upstream = Package::new("foo", "1.2.4").publish();
@@ -886,7 +893,14 @@ fn targeted_update_finds_new_overlay_while_another_is_locked() {
     let bar = Package::new("bar", "1.0.1-0.fix.1")
         .alternative(true)
         .publish();
-    run(&p, "update -p bar");
+    p.cargo("update -p bar -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+...
+[ADDING] bar v1.0.1-0.fix.1 (registry `[ROOT]/alternative-registry`) (downstream release)
+...
+"#]])
+        .run();
     p.assert_file(
         "Cargo.lock",
         format!(
@@ -1292,7 +1306,16 @@ fn precise_prerelease_from_the_primary_keeps_its_source() {
     Package::new("foo", "1.2.4-0.other.1")
         .alternative(true)
         .publish();
-    run(&p, &format!("update -p foo --precise {version}"));
+    p.cargo(&format!(
+        "update -p foo --precise {version} -Zoverlay-registry"
+    ))
+    .masquerade_as_nightly_cargo(&["overlay-registry"])
+    .with_stderr_data(str![[r#"
+...
+[UPDATING] foo v1.2.3 -> v1.2.4-0.acme.1
+...
+"#]])
+    .run();
     let lock = p.read_lockfile();
     assert_upstream(&p, version, &primary);
     run(&p, "check --locked");

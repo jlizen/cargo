@@ -1116,3 +1116,25 @@ fn precise_primary_prerelease_without_an_overlay_registry() {
     run(&p, "update -p foo --precise 1.2.3");
     assert_upstream(&p, "1.2.3", &base);
 }
+
+#[cargo_test]
+fn missing_precise_overlay_does_not_fall_back() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    run(&p, "check");
+    let lock = p.read_lockfile();
+    Package::new("foo", "1.2.4").publish();
+    p.cargo("update -p foo --precise 1.2.4-0.acme.2 -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]cannot use `--precise` across overlay registries
+...
+"#]])
+        .run();
+    assert_eq!(lock, p.read_lockfile());
+}

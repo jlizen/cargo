@@ -24,10 +24,10 @@ use crate::sources::config::SourceConfigMap;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::sources::source::SourceMap;
-use crate::util::VersionReqMatchMode;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
 use crate::util::{CanonicalUrl, GlobalContext};
+use crate::util::{OptVersionReq, VersionReqMatchMode, is_overlay_update};
 use crate::workspace::{Dependency, PackageId, PackageSet, Patch, SourceId, Summary};
 
 /// An abstraction provides a set of methods for querying source information
@@ -159,6 +159,8 @@ enum OverlayUpdates {
     Normal,
     /// Keep locked overlays eligible alongside ordinary update candidates.
     Retain(PreviousVersions),
+    /// When a locked version matches, allow only it and newer overlays of its base.
+    OverlayOnly(PreviousVersions),
 }
 
 /// Versions from the previous lockfile, grouped by source and name.
@@ -318,6 +320,11 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn add_override(&mut self, source: Box<dyn Source + 'gctx>) {
         self.overrides.borrow_mut().push(source.source_id());
         self.add_source(source, Kind::Override);
+    }
+
+    /// Record the locked versions of packages targeted by `cargo update --overlay-only`.
+    pub(crate) fn restrict_to_overlays(&mut self, ids: impl Iterator<Item = PackageId>) {
+        self.overlay_updates = OverlayUpdates::OverlayOnly(PreviousVersions::new(ids));
     }
 
     /// Keep previously selected overlays eligible without locking them.
@@ -597,6 +604,41 @@ impl<'gctx> PackageRegistry<'gctx> {
         Ok(())
     }
 
+    /// Query for locked versions and newer overlays of their upstream bases.
+    async fn query_overlays(
+        source: &dyn Source,
+        dep: &Dependency,
+        previous: &[PackageId],
+        f: &mut dyn FnMut(IndexSummary),
+    ) -> CargoResult<()> {
+        let mode = VersionReqMatchMode::Overlay;
+        // Resolve normally if an overlay requires a version absent from the lockfile.
+        if !previous.iter().any(|&locked| dep.matches_id(locked, mode)) {
+            return query_with_context(source, dep, QueryKind::Exact, f).await;
+        }
+
+        // Query each range separately so the index can skip parsing unrelated versions.
+        let mut query = dep.clone();
+        let mut seen = HashSet::default();
+        for locked in previous {
+            query.set_version_req(OptVersionReq::overlay_candidates(locked.version()));
+            query_with_context(source, &query, QueryKind::Exact, &mut |summary| {
+                let id = summary.package_id();
+                if !dep.matches_id(id, mode) || !is_overlay_update(id.version(), locked.version()) {
+                    return;
+                }
+                // Skip candidates already returned by another range.
+                // With one locked version, avoid allocating `seen` entirely.
+                if previous.len() > 1 && !seen.insert(id) {
+                    return;
+                }
+                f(summary);
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Include compatible locked overlays omitted by the ordinary dependency query.
     async fn query_with_locked_overlays(
         &self,
@@ -830,9 +872,13 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                         self.query_with_locked_overlays(&*source, dep, ids, callback)
                             .await
                     }
+                    OverlayUpdates::OverlayOnly(map) if let Some(ids) = map.for_query(dep, kind) => {
+                        Self::query_overlays(&*source, dep, ids, callback).await
+                    }
                     OverlayUpdates::Normal
                     // No previous version applies to this query.
-                    | OverlayUpdates::Retain(_) => {
+                    | OverlayUpdates::Retain(_)
+                    | OverlayUpdates::OverlayOnly(_) => {
                         query_with_context(&*source, dep, kind, callback).await
                     }
                 };

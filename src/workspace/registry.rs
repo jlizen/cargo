@@ -674,6 +674,7 @@ impl<'gctx> PackageRegistry<'gctx> {
 
     /// Query for locked versions and newer overlays of their upstream bases.
     async fn query_overlays(
+        &self,
         source: &dyn Source,
         dep: &Dependency,
         previous: &[PackageId],
@@ -685,6 +686,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             return query_with_context(source, dep, QueryKind::Exact, f).await;
         }
 
+        let selection = self
+            .source_config
+            .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)?;
         // Query each range separately so the index can skip parsing unrelated versions.
         let mut query = dep.clone();
         let mut seen = HashSet::default();
@@ -693,6 +697,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             query_with_context(source, &query, QueryKind::Exact, &mut |summary| {
                 let id = summary.package_id();
                 if !dep.matches_id(id, mode) || !is_overlay_update(id.version(), locked.version()) {
+                    return;
+                }
+                if id != *locked && !selection.is_some_and(|s| s.matches(id.version())) {
                     return;
                 }
                 // Skip candidates already returned by another range.
@@ -722,6 +729,13 @@ impl<'gctx> PackageRegistry<'gctx> {
             f(summary);
         })
         .await?;
+
+        if !missing.is_empty() {
+            let selection = self
+                .source_config
+                .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)?;
+            missing.retain(|id| selection.is_some_and(|s| s.matches(id.version())));
+        }
 
         let mode = self.gctx.version_req_match_mode();
         for id in missing {
@@ -941,7 +955,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                             .await
                     }
                     OverlayUpdates::OverlayOnly(map) if let Some(ids) = map.for_query(dep, kind) => {
-                        Self::query_overlays(&*source, dep, ids, callback).await
+                        self.query_overlays(&*source, dep, ids, callback).await
                     }
                     OverlayUpdates::Normal
                     // No previous version applies to this query.

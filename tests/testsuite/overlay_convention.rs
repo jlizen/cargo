@@ -916,7 +916,7 @@ fn update_without_local_tag() {
         cargo("update -Zoverlay-convention").run();
         assert_locked("1.2.4-0.ubuntu.1");
         cargo("update").run();
-        assert_locked("1.2.4-0.ubuntu.1");
+        assert_locked("1.2.3");
     }
 }
 
@@ -961,7 +961,7 @@ fn manual_tag_update() {
     cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
     assert_locked("1.2.4-0.ubuntu.1");
     cargo("update foo").run();
-    assert_locked("1.2.4-0.ubuntu.1");
+    assert_locked("1.2.3");
 
     cargo("update foo --precise 1.2.4-0.debian.1").run();
     cargo("update").run();
@@ -978,10 +978,10 @@ fn overlay_only_respects_local_tag_in_manual_mode() {
     let p = consumer("");
     p.cargo("generate-lockfile").run();
     for (config, expected) in [
-        ("", "1.2.4-0.ubuntu.1"),
+        ("", "1.2.3"),
         (
             "[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'debian'",
-            "1.2.4-0.ubuntu.1",
+            "1.2.4-0.debian.1",
         ),
     ] {
         p.change_file(".cargo/config.toml", config);
@@ -1259,7 +1259,7 @@ fn manual_notice_respects_local_tag() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
-[UPDATING] foo v1.2.3 -> v1.2.4-0.ubuntu.1
+[UPDATING] foo v1.2.3 -> v1.2.4-0.debian.1 (downstream release)
 
 "#]])
         .run();
@@ -1267,7 +1267,7 @@ fn manual_notice_respects_local_tag() {
         .masquerade_as_nightly_cargo(&["overlay-tag"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.4-0.ubuntu.1
+└── foo v1.2.4-0.debian.1
 
 "#]])
         .run();
@@ -1304,6 +1304,29 @@ fn missing_local_tag_needs_convention_for_notice() {
 consumer v0.0.0 ([ROOT]/foo)
 └── foo v1.2.4-0.ubuntu.1
 
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn invalid_tag_does_not_break_manual_reporting() {
+    mixed_registry();
+    let p = consumer("[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'bad..tag'");
+    p.cargo("generate-lockfile -Zoverlay-tag")
+        .masquerade_as_nightly_cargo(&["overlay-tag"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+        .run();
+    p.cargo("update --overlay-only -Zoverlay-tag")
+        .masquerade_as_nightly_cargo(&["overlay-tag"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[..]expected a SemVer prerelease with a letters-only first identifier for `overlay-tag`, found `bad..tag`
+...
 "#]])
         .run();
 }

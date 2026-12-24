@@ -207,7 +207,7 @@ fn run(p: &Project, command: &str) {
 }
 
 #[cargo_test]
-fn packaged_lockfile_uses_the_workspace_overlay() {
+fn packaged_lockfile_excludes_external_overlays() {
     let p = setup();
     p.change_file(
         "Cargo.toml",
@@ -216,7 +216,7 @@ fn packaged_lockfile_uses_the_workspace_overlay() {
             + "\nbar = '1'\n"),
     );
     let bar = Package::new("bar", "1.0.0").publish();
-    Package::new("foo", "1.2.3").publish();
+    let upstream = Package::new("foo", "1.2.3").publish();
     let overlay = Package::new("foo", "1.2.4-0.acme.1")
         .alternative(true)
         .publish();
@@ -238,10 +238,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "{bar}"
 ...
 name = "foo"
-version = "1.2.4-0.acme.1"
-source = "registry+[ROOTURL]/alternative-registry"
-overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "{overlay}"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{upstream}"
 "#
                 ),
             )],
@@ -260,7 +259,7 @@ checksum = "{overlay}"
 }
 
 #[cargo_test]
-fn package_accepts_a_pin_only_available_in_the_overlay_registry() {
+fn package_rejects_a_pin_only_available_in_the_overlay_registry() {
     let p = setup();
     let version = "1.2.4-0.acme.1";
     p.change_file(
@@ -275,7 +274,21 @@ fn package_accepts_a_pin_only_available_in_the_overlay_registry() {
     assert_overlay(&p, version, &checksum);
     let lock = p.read_lockfile();
 
-    run(&p, "package");
+    p.cargo("package -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[ERROR] failed to prepare local package for uploading
+
+Caused by:
+  failed to select a version for the requirement `foo = "=1.2.4-0.acme.1"`
+  candidate versions found which didn't match: 1.2.3
+  location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+  required by package `consumer v1.0.0 ([ROOT]/foo)`
+...
+"#]])
+        .run();
     assert_eq!(p.read_lockfile(), lock);
 }
 

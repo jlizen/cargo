@@ -169,6 +169,11 @@ async fn check_overlay(
 }
 
 impl PackageRegistry<'_> {
+    /// Resolve the packaged lockfile without the publisher's overlay registry.
+    pub(crate) fn disable_overlay_registry(&mut self) {
+        self.source_config.disable_overlay_registry();
+    }
+
     /// Unlock only packages covered by the configured overlay registry.
     pub(crate) fn prepare_overlay_update(
         &mut self,

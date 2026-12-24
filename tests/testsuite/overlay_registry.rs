@@ -113,6 +113,137 @@ fn run(p: &Project, command: &str) {
 }
 
 #[cargo_test]
+fn latest_overlay_locks_provider_and_checksum() {
+    let p = setup();
+    let checksum = Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.fix.1")
+        .alternative(true)
+        .publish();
+    Package::new("foo", "1.2.4-0.fix.2")
+        .alternative(true)
+        .publish();
+    run(&p, "check");
+    assert_upstream(&p, "1.2.3", &checksum);
+}
+
+#[cargo_test]
+fn explicit_path_patch_wins_over_overlay() {
+    let p = setup();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    Package::new("foo", "1.2.3").publish();
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml") + "\n[patch.crates-io]\nfoo = { path = \"custom\" }\n"),
+    );
+    p.change_file(
+        "custom/Cargo.toml",
+        &cargo_test_support::basic_manifest("foo", "1.2.3"),
+    );
+    p.change_file("custom/src/lib.rs", "");
+    run(&p, "check");
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "foo"
+version = "1.2.3"
+
+"#]],
+    );
+}
+
+#[cargo_test]
+fn explicit_patch_from_provider_is_not_an_overlay() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    let checksum = Package::new("foo", "1.2.4").alternative(true).publish();
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml")
+            + r#"
+            [patch.crates-io]
+            foo = { registry = "alternative", version = "=1.2.4" }
+        "#),
+    );
+    run(&p, "check");
+    p.assert_file(
+        "Cargo.lock",
+        format!(
+            r#"...
+name = "foo"
+version = "1.2.4"
+source = "registry+[ROOTURL]/alternative-registry"
+checksum = "{checksum}"
+"#
+        ),
+    );
+    p.cargo("check --locked").run();
+}
+
+#[cargo_test]
+fn direct_registry_dependency_has_no_overlay_of() {
+    let p = setup();
+    Package::new("foo", "1.2.3+native")
+        .alternative(true)
+        .publish();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace(
+            "foo = \"1.2.3\"",
+            r#"foo = { version = "1.2.3", registry = "alternative" }"#,
+        ),
+    );
+    run(&p, "check");
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "foo"
+version = "1.2.3+native"
+source = "registry+[ROOTURL]/alternative-registry"
+checksum = "[..]"
+
+"#]],
+    );
+    p.change_file(".cargo/config.toml", "");
+    p.cargo("check --locked").run();
+}
+
+#[cargo_test]
+fn exact_requirement_with_an_overlay() {
+    let p = setup();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
+    );
+    let upstream = Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    run(&p, "check");
+    assert_upstream(&p, "1.2.3", &upstream);
+    run(&p, "check --frozen");
+}
+
+#[cargo_test]
+fn overlay_at_the_patch_boundary() {
+    let p = setup();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "0.0.3"),
+    );
+    let upstream = Package::new("foo", "0.0.3").publish();
+    Package::new("foo", "0.0.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    run(&p, "check");
+    assert_upstream(&p, "0.0.3", &upstream);
+    run(&p, "check --locked");
+}
+
+#[cargo_test]
 fn precise_primary_prerelease_without_an_overlay_registry() {
     let p = setup();
     p.change_file(".cargo/config.toml", "");

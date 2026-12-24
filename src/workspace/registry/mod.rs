@@ -118,6 +118,8 @@ pub struct PackageRegistry<'gctx> {
     /// In manual mode, these revisions can compete with upstream releases
     /// during an update without admitting new overlays.
     retained_overlays: HashMap<InternedString, Vec<PackageId>>,
+    /// Locked packages targeted by `cargo update --overlay-only`.
+    overlay_only: HashMap<InternedString, Vec<PackageId>>,
     /// The locked package and its precise update across registries.
     precise_overlay: Option<(PackageId, SourceId)>,
     source_config: SourceConfigMap<'gctx>,
@@ -215,6 +217,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             locked: HashMap::default(),
             locked_overlays: HashMap::default(),
             retained_overlays: HashMap::default(),
+            overlay_only: HashMap::default(),
             precise_overlay: None,
             source_config,
             patches: HashMap::default(),

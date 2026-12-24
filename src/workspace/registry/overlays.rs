@@ -6,10 +6,11 @@ use crate::resolver::Resolve;
 use crate::sources::IndexSummary;
 use crate::sources::source::{QueryKind, Source};
 use crate::util::{
-    CanonicalUrl, CargoResult, OptVersionReq, VersionReqMatchMode, is_overlay, upstream_version,
+    CanonicalUrl, CargoResult, OptVersionReq, VersionReqMatchMode, is_overlay, is_overlay_update,
+    upstream_version,
 };
 use crate::workspace::{Dependency, PackageId, SourceId, Summary};
-use cargo_util::collections::HashMap;
+use cargo_util::collections::{HashMap, HashSet};
 
 // Group by crate name to narrow the search when the caller only has a
 // Dependency and doesn't yet know the provider's PackageId.
@@ -105,6 +106,14 @@ async fn has_upstream_base(primary: &dyn Source, base: &Dependency) -> CargoResu
     }))
 }
 
+/// Whether `--overlay-only` restricts resolution for this dependency.
+enum OverlayUpdate {
+    /// Only consider matching locked releases and newer overlays of their bases.
+    Restricted,
+    /// No locked version satisfies the requirement. Resolve normally.
+    Unrestricted,
+}
+
 enum OverlayEligibility {
     Eligible,
     Ineligible,
@@ -146,6 +155,38 @@ async fn check_overlay(
 }
 
 impl PackageRegistry<'_> {
+    /// Unlock only packages covered by the configured overlay registry.
+    pub(crate) fn prepare_overlay_update(
+        &mut self,
+        targets: &mut HashSet<PackageId>,
+        previous: &Resolve,
+    ) -> CargoResult<()> {
+        let overlays = previous.overlays();
+        targets.retain(|id| {
+            if !previous.contains(id) {
+                return false;
+            }
+            let source = id.source_id();
+            match overlays.get(id) {
+                // For a locked overlay, check that `overlay-with` still points to its source.
+                Some(&primary) => self.source_config.overlay_provider(primary) == Some(source),
+                // Without `overlay-of`, only stable releases can serve as bases.
+                None => {
+                    id.version().pre.is_empty()
+                        && self.source_config.overlay_provider(source).is_some()
+                }
+            }
+        });
+        for &id in targets.iter() {
+            self.overlay_only.entry(id.name()).or_default().push(id);
+        }
+        // Refresh the original index to catch new collisions even when the parent is locked.
+        self.add_sources(targets.iter().map(|id| {
+            let primary = overlays.get(id).copied().unwrap_or(id.source_id());
+            primary.without_precise()
+        }))
+    }
+
     /// Defer `--precise` when the requested version could come from either registry.
     pub(super) fn defer_precise_overlay(&mut self, id: PackageId, source: SourceId) -> SourceId {
         if let Some((_, to)) = source.precise_registry_version(&id.name())
@@ -178,7 +219,8 @@ impl PackageRegistry<'_> {
                     .entry(id.name())
                     .or_default()
                     .push((id, primary));
-            } else if self.source_config.overlay_mode == Some(OverlayMode::Manual)
+            } else if self.overlay_only.is_empty()
+                && self.source_config.overlay_mode == Some(OverlayMode::Manual)
                 && self.source_config.overlay_provider(primary) == Some(id.source_id())
             {
                 self.retained_overlays
@@ -322,6 +364,58 @@ impl PackageRegistry<'_> {
         anyhow::bail!("no eligible overlay for `{name}@{version}`")
     }
 
+    /// Offer each locked release and newer overlays of the same upstream version.
+    async fn query_overlay_updates(
+        &self,
+        provider_id: SourceId,
+        dep: &Dependency,
+        primary: &dyn Source,
+        previous: &[PackageId],
+        f: &mut dyn FnMut(IndexSummary),
+    ) -> CargoResult<OverlayUpdate> {
+        let mut query = Dependency::parse(dep.package_name(), None, provider_id)?;
+        let mut update = OverlayUpdate::Unrestricted;
+        let mut seen = HashSet::default();
+        for &locked in previous {
+            if !matches_overlay_requirement(dep, locked) {
+                continue;
+            }
+            update = OverlayUpdate::Restricted;
+            // Keep the original release as a fallback until an overlay is adopted.
+            if locked.source_id() == dep.source_id() {
+                let mut exact = dep.clone();
+                exact.lock_to(locked, VersionReqMatchMode::Default);
+                query_with_context(primary, &exact, QueryKind::Exact, f).await?;
+            }
+
+            query.set_version_req(OptVersionReq::overlay_candidates(locked.version()));
+            for entry in self
+                .query_overlay_registry(&query, QueryKind::Exact)
+                .await?
+            {
+                let id = entry.package_id();
+                if !is_overlay_update(id.version(), locked.version()) {
+                    continue;
+                }
+                // Keep a locked overlay even if upstream later published the same version.
+                if id != locked
+                    && !matches!(
+                        check_overlay(primary, dep, &entry).await?,
+                        OverlayEligibility::Eligible
+                    )
+                {
+                    continue;
+                }
+                // A locked base and its overlay can yield the same candidate.
+                if previous.len() > 1 && !seen.insert(id) {
+                    continue;
+                }
+                f(entry);
+            }
+        }
+        Ok(update)
+    }
+
     /// Query both registries for compatible releases and let the resolver select one.
     pub(super) async fn query_with_overlays(
         &self,
@@ -336,6 +430,16 @@ impl PackageRegistry<'_> {
                 .await?;
             f(entry);
             return Ok(());
+        }
+
+        if let Some(previous) = self.overlay_only.get(&dep.package_name()) {
+            match self
+                .query_overlay_updates(provider_id, dep, primary, previous, f)
+                .await?
+            {
+                OverlayUpdate::Restricted => return Ok(()),
+                OverlayUpdate::Unrestricted => {}
+            }
         }
 
         // Forward primary candidates directly. Overlays need additional

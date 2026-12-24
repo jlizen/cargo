@@ -290,31 +290,208 @@ fn targeted_and_graph_wide_updates_in_manual_mode() {
     Package::new("bar", "1.0.0").alternative(true).publish();
     run(&p, "generate-lockfile");
 
-    Package::new("foo", "1.2.4-0.acme.1")
+    let first = Package::new("foo", "1.2.4-0.acme.1")
         .alternative(true)
         .publish();
-    let newer = Package::new("foo", "1.2.4").publish();
+    Package::new("foo", "1.2.4").publish();
     Package::new("foo", "1.2.5-0.acme.1")
         .alternative(true)
         .publish();
     Package::new("bar", "1.1.0").alternative(true).publish();
-    run(&p, "update -p foo");
-    assert_upstream(&p, "1.2.4", &newer);
+    run(&p, "update -p foo --overlay-only");
+    assert_overlay(&p, "1.2.4-0.acme.1", &first);
 
-    Package::new("foo", "1.2.4-0.acme.2")
+    let second = Package::new("foo", "1.2.4-0.acme.2")
         .alternative(true)
         .publish();
-    run(&p, "update");
-    assert_upstream(&p, "1.2.4", &newer);
+    run(&p, "update --overlay-only");
+    assert_overlay(&p, "1.2.4-0.acme.2", &second);
     p.assert_file(
         "Cargo.lock",
         str![[r#"
 ...
 name = "bar"
-version = "1.1.0"
+version = "1.0.0"
 ...
 "#]],
     );
+}
+
+#[cargo_test]
+fn overlay_only_requires_opt_in_and_a_lockfile() {
+    let p = setup();
+    p.cargo("update --overlay-only")
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[ERROR] `--overlay-only` requires `-Zoverlay-registry`
+
+"#]])
+        .run();
+    p.cargo("update --overlay-only -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[ERROR] applying overlays requires a Cargo.lock file
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn recursive_overlay_only_update() {
+    let p = setup();
+    Package::new("foo", "1.2.3")
+        .dep("bar", "1")
+        .dep("baz", "1")
+        .publish();
+    Package::new("bar", "1.0.0").dep("leaf", "1").publish();
+    Package::new("leaf", "1.0.0").publish();
+    Package::new("baz", "1.0.0").publish();
+    run(&p, "generate-lockfile");
+
+    let overlay = "1.0.1-0.acme.1";
+    Package::new("bar", overlay)
+        .alternative(true)
+        .dep("leaf", "1")
+        .publish();
+    for name in ["leaf", "baz"] {
+        Package::new(name, overlay).alternative(true).publish();
+    }
+    // Both registries added this version since the lockfile was written.
+    let collision = "1.0.1-0.acme.2";
+    Package::new("bar", collision).publish();
+    Package::new("bar", collision).alternative(true).publish();
+    run(&p, "update -p bar --recursive --overlay-only");
+    p.cargo("tree --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.3
+    ├── bar v1.0.1-0.acme.1 (registry `security`)
+    │   └── leaf v1.0.1-0.acme.1 (registry `security`)
+    └── baz v1.0.0
+
+"#]])
+        .run();
+
+    // Once bar is an overlay, Cargo still needs to refresh the original index.
+    let locked = p.read_lockfile();
+    let collision = "1.0.1-0.acme.3";
+    Package::new("bar", collision).publish();
+    Package::new("bar", collision).alternative(true).publish();
+    run(&p, "update -p bar --overlay-only");
+    assert_eq!(p.read_lockfile(), locked);
+}
+
+#[cargo_test]
+fn overlay_only_updates_multiple_locked_versions() {
+    let p = manual();
+    // Both requirements match both locked versions. Each feature needs a different range.
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml") + "\nbar = { version = '>=1', features = ['legacy'] }\n"),
+    );
+    Package::new("foo", "1.2.3")
+        .feature_dep("bar", ">=1", &["modern"])
+        .publish();
+    Package::new("bar", "1.0.0")
+        .feature("legacy", &[])
+        .publish();
+    Package::new("bar", "2.0.0")
+        .feature("modern", &[])
+        .publish();
+    run(&p, "generate-lockfile");
+
+    Package::new("bar", "1.0.1-0.acme.1")
+        .alternative(true)
+        .feature("legacy", &[])
+        .publish();
+    Package::new("bar", "2.0.1-0.acme.1")
+        .alternative(true)
+        .feature("modern", &[])
+        .publish();
+    Package::new("bar", "2.0.1")
+        .feature("modern", &[])
+        .publish();
+    Package::new("bar", "2.0.2-0.acme.1")
+        .alternative(true)
+        .feature("modern", &[])
+        .publish();
+    run(&p, "update --overlay-only");
+    p.cargo("tree --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+├── bar v1.0.1-0.acme.1 (registry `security`)
+└── foo v1.2.3
+    └── bar v2.0.1-0.acme.1 (registry `security`)
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn overlay_only_with_base_and_overlay_locked() {
+    let p = setup();
+    // Cargo treats 0.0.3 and 0.0.4-* as separate compatibility ranges.
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml") + "\nbar = { version = '0.0.3', features = ['legacy'] }\n"),
+    );
+    Package::new("foo", "1.2.3")
+        .feature_dep("bar", "0.0.3", &["modern"])
+        .publish();
+    Package::new("bar", "0.0.3")
+        .feature("legacy", &[])
+        .publish();
+    Package::new("bar", "0.0.4-0.acme.1")
+        .alternative(true)
+        .feature("modern", &[])
+        .publish();
+    run(&p, "generate-lockfile");
+    let locked = p.read_lockfile();
+    Package::new("bar", "0.0.4-0.acme.1").publish();
+    run(&p, "update --overlay-only");
+    assert_eq!(p.read_lockfile(), locked);
+
+    Package::new("bar", "0.0.4-0.acme.2")
+        .alternative(true)
+        .feature("modern", &[])
+        .publish();
+    run(&p, "update --overlay-only");
+    p.cargo("tree --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+├── bar v0.0.3
+└── foo v1.2.3
+    └── bar v0.0.4-0.acme.2 (registry `security`)
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn overlay_only_allows_required_dependency_upgrades() {
+    let p = manual();
+    Package::new("foo", "1.2.3").dep("bar", "1").publish();
+    Package::new("bar", "1.0.0").publish();
+    run(&p, "generate-lockfile");
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .dep("bar", "1.1")
+        .publish();
+    Package::new("bar", "1.1.0").publish();
+    run(&p, "update --overlay-only");
+    p.cargo("tree --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.4-0.acme.1 (registry `security`)
+    └── bar v1.1.0
+
+"#]])
+        .run();
 }
 
 #[cargo_test]

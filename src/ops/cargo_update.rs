@@ -30,6 +30,7 @@ pub struct UpdateOptions<'a> {
     pub recursive: bool,
     pub dry_run: bool,
     pub workspace: bool,
+    pub overlay_only: bool,
 }
 
 pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
@@ -51,6 +52,9 @@ pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
 }
 
 pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoResult<()> {
+    if opts.overlay_only && !opts.gctx.cli_unstable().overlay_registry {
+        anyhow::bail!("`--overlay-only` requires `-Zoverlay-registry`")
+    }
     if opts.recursive && opts.precise.is_some() {
         anyhow::bail!("cannot specify both recursive and precise simultaneously")
     }
@@ -67,6 +71,7 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
 
     let previous_resolve = match ops::load_pkg_lockfile(ws)? {
         Some(resolve) => resolve,
+        None if opts.overlay_only => anyhow::bail!("applying overlays requires a Cargo.lock file"),
         None => {
             match opts.precise {
                 None => return generate_lockfile(ws),
@@ -153,6 +158,10 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
         });
 
         registry.add_sources(sources)?;
+    }
+
+    if opts.overlay_only {
+        registry.prepare_overlay_update(&mut to_avoid, &previous_resolve)?;
     }
 
     // Here we place an artificial limitation that all non-registry sources

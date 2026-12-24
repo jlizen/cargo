@@ -1,6 +1,6 @@
 //! Overlays with a shared prerelease prefix.
 
-use cargo_test_support::registry::Package;
+use cargo_test_support::registry::{Package, RegistryBuilder};
 use cargo_test_support::{Project, basic_manifest, project, str};
 
 use crate::prelude::*;
@@ -373,9 +373,7 @@ consumer v0.0.0 ([ROOT]/foo)
 #[cargo_test]
 fn opt_in_is_local_to_one_registry() {
     cargo_test_support::registry::init();
-    let _alternative = cargo_test_support::registry::RegistryBuilder::new()
-        .alternative()
-        .build();
+    let _alternative = RegistryBuilder::new().alternative().build();
     for version in ["1.2.3", "1.2.4-0.acme.1"] {
         Package::new("foo", version).publish();
         Package::new("bar", version).alternative(true).publish();
@@ -804,14 +802,15 @@ fn mixed_registry() {
     }
 }
 
-fn auto_without_tag() -> Project {
+fn auto_without_local_tag() -> Project {
     mixed_registry();
     auto_consumer()
 }
 
 #[cargo_test]
 fn shared_prefix_accepts_any_distribution() {
-    let p = auto_without_tag();
+    let _registry = RegistryBuilder::new().overlay_tag("debian").build();
+    let p = auto_without_local_tag();
     p.cargo("tree -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stdout_data(str![[r#"
@@ -824,7 +823,7 @@ consumer v0.0.0 ([ROOT]/foo)
 
 #[cargo_test]
 fn missing_tag_does_not_enable_shared_prefix() {
-    let p = auto_without_tag();
+    let p = auto_without_local_tag();
     p.cargo("tree -Zoverlay-tag")
         .masquerade_as_nightly_cargo(&["overlay-tag"])
         .with_stdout_data(str![[r#"
@@ -837,7 +836,7 @@ consumer v0.0.0 ([ROOT]/foo)
 
 #[cargo_test]
 fn missing_tag_falls_back_to_enabled_shared_prefix() {
-    let p = auto_without_tag();
+    let p = auto_without_local_tag();
     p.cargo("tree -Zoverlay-tag -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-tag", "overlay-convention"])
         .with_stdout_data(str![[r#"
@@ -1414,9 +1413,7 @@ consumer v0.0.0 ([ROOT]/foo)
 #[cargo_test]
 fn update_hint_disambiguates_identical_versions_from_different_registries() {
     cargo_test_support::registry::init();
-    let _alternative = cargo_test_support::registry::RegistryBuilder::new()
-        .alternative()
-        .build();
+    let _alternative = RegistryBuilder::new().alternative().build();
     Package::new("foo", "1.2.3").publish();
     Package::new("foo", "1.2.3").alternative(true).publish();
     Package::new("foo", "1.2.4-0.acme.1").publish();

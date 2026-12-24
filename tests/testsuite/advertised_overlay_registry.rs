@@ -140,6 +140,10 @@ fn default_manual_mode_suggests_then_applies_the_requested_release() {
             .run();
         assert_upstream(&p);
     }
+    cargo(&p, "update -p foo@1.2.3 --overlay-only").run();
+    assert_overlay(&p);
+    cargo(&p, "check --locked").run();
+    cargo(&p, "tree --frozen").with_stderr_data("").run();
 }
 
 fn locked_overlay() -> (TestRegistry, Project) {
@@ -433,7 +437,7 @@ fn overlay_only_uses_the_advertised_registry_for_an_exact_pin() {
     p.cargo("generate-lockfile").run();
     assert_upstream(&p);
     cargo(&p, "update --overlay-only").run();
-    assert_upstream(&p);
+    assert_overlay(&p);
     cargo(&p, "check --locked").run();
 }
 

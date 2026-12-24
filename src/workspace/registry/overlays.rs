@@ -239,6 +239,17 @@ impl PackageRegistry<'_> {
         previous: &Resolve,
     ) -> CargoResult<()> {
         let overlays = previous.overlays();
+        let primary = |id: &PackageId| {
+            overlays
+                .get(id)
+                .copied()
+                .unwrap_or(id.source_id())
+                .without_precise()
+        };
+        if self.gctx.cli_unstable().advertised_overlay_registry {
+            let locked = targets.iter().filter(|id| previous.contains(id));
+            self.discover_overlay_registries(locked.map(primary))?;
+        }
         targets.retain(|id| {
             if !previous.contains(id) {
                 return false;
@@ -258,10 +269,20 @@ impl PackageRegistry<'_> {
             self.overlay_only.entry(id.name()).or_default().push(id);
         }
         // Refresh the original index to catch new collisions even when the parent is locked.
-        self.add_sources(targets.iter().map(|id| {
-            let primary = overlays.get(id).copied().unwrap_or(id.source_id());
-            primary.without_precise()
-        }))
+        self.add_sources(targets.iter().map(primary))
+    }
+
+    /// Discover the advertised overlay registry for each distinct source.
+    fn discover_overlay_registries(
+        &self,
+        sources: impl Iterator<Item = SourceId>,
+    ) -> CargoResult<()> {
+        for source in sources.collect::<HashSet<_>>() {
+            if self.source_config.should_discover_overlay(source) {
+                crate::util::block_on(self.read_overlay_advertisement(source))?;
+            }
+        }
+        Ok(())
     }
 
     async fn read_overlay_advertisement(&self, primary: SourceId) -> CargoResult<()> {

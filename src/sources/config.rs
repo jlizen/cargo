@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::context::{self, OptValue, OverlayMode, SourceConfigDef};
 use crate::sources::overlay::DependencyConfusionThreatOverlaySource;
-use crate::sources::source::Source;
+use crate::sources::source::{OverlaySelection, Source};
 use crate::sources::{CRATES_IO_REGISTRY, ReplacedSource};
 use crate::util::errors::CargoResult;
 use crate::util::{GlobalContext, IntoUrl};
@@ -53,6 +53,27 @@ struct SourceConfig {
     replace_with: Option<(String, String)>,
     /// The overlay mode set in `[source]`, overriding `[registries]`.
     overlay: Option<OverlayMode>,
+    /// The overlay tag set in `[source]`, overriding `[registries]`.
+    overlay_tag: Option<String>,
+}
+
+fn effective_overlay_mode(mode: Option<OverlayMode>, local_tag: Option<&str>) -> OverlayMode {
+    match (mode, local_tag) {
+        (Some(mode), _) => mode,
+        (None, Some(_)) => OverlayMode::Auto,
+        (None, None) => OverlayMode::Manual,
+    }
+}
+
+/// Why Cargo is checking overlay eligibility.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayQuery {
+    /// Consider new overlays automatically during dependency resolution.
+    AutoSelect,
+    /// Filter retained overlays and explicit `--overlay-only` updates, even in manual mode.
+    UpdateLocked,
+    /// Suggest releases that a manual update could apply with `--overlay-only`.
+    Suggest,
 }
 
 impl<'gctx> SourceConfigMap<'gctx> {
@@ -96,6 +117,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
                 id: SourceId::crates_io(gctx)?,
                 replace_with: None,
                 overlay: None,
+                overlay_tag: None,
             },
         )?;
         if SourceId::crates_io_is_sparse(gctx)? {
@@ -105,6 +127,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
                     id: SourceId::crates_io_maybe_sparse_http(gctx)?,
                     replace_with: None,
                     overlay: None,
+                    overlay_tag: None,
                 },
             )?;
         }
@@ -115,6 +138,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
                     id: SourceId::for_alt_registry(&url.parse()?, CRATES_IO_REGISTRY)?,
                     replace_with: None,
                     overlay: None,
+                    overlay_tag: None,
                 },
             )?;
         }
@@ -204,31 +228,66 @@ restore the source replacement configuration to continue the build
         Ok(Box::new(ReplacedSource::new(id, new_id, new_src)))
     }
 
-    /// Return the source’s overlay mode, falling back to the registry setting.
-    pub(crate) fn overlay_mode(&self, id: SourceId) -> CargoResult<OverlayMode> {
-        if !self.gctx.cli_unstable().overlay_convention {
-            return Ok(OverlayMode::Manual);
+    /// Check overlay eligibility using the source that supplies the packages.
+    pub(crate) fn resolve_overlay_selection(
+        &self,
+        source: &dyn Source,
+        query: OverlayQuery,
+    ) -> CargoResult<Option<OverlaySelection>> {
+        self.overlay_selection(source.replaced_source_id(), query)
+    }
+
+    fn overlay_selection(
+        &self,
+        id: SourceId,
+        query: OverlayQuery,
+    ) -> CargoResult<Option<OverlaySelection>> {
+        let unstable = self.gctx.cli_unstable();
+        if !unstable.overlays_enabled() {
+            return Ok(None);
         }
 
-        let source = self.id2name.get(&id).and_then(|name| self.cfgs.get(name));
-        if let Some(mode) = source.and_then(|s| s.overlay) {
-            return Ok(mode);
-        }
-
-        let mode = if id.is_crates_io() {
-            self.gctx
-                .get(["registries", CRATES_IO_REGISTRY, "overlay"])?
+        let registry = if id.is_crates_io() {
+            self.gctx.get(["registries", CRATES_IO_REGISTRY])?
         } else if id.is_remote_registry() {
-            self.gctx.registry_config(&id)?.and_then(|cfg| cfg.overlay)
+            self.gctx.registry_config(&id)?
         } else {
             None
         };
-        Ok(mode.unwrap_or_default())
+        let source = self.id2name.get(&id).and_then(|name| self.cfgs.get(name));
+        let mode = source
+            .and_then(|s| s.overlay)
+            .or_else(|| registry.as_ref()?.overlay);
+        let tag = source
+            .and_then(|s| s.overlay_tag.as_deref())
+            .or_else(|| registry.as_ref()?.overlay_tag.as_deref())
+            .filter(|_| unstable.overlay_tag);
+
+        let mode = effective_overlay_mode(mode, tag);
+
+        match (mode, query) {
+            // Manual mode requires an explicit update to adopt overlays.
+            (OverlayMode::Manual, OverlayQuery::AutoSelect) => Ok(None),
+            // Automatic resolution already considered available overlays.
+            (OverlayMode::Auto, OverlayQuery::Suggest) => Ok(None),
+            // Check for overlays, filtering by tag when one applies.
+            (OverlayMode::Manual, OverlayQuery::UpdateLocked | OverlayQuery::Suggest)
+            | (OverlayMode::Auto, OverlayQuery::AutoSelect | OverlayQuery::UpdateLocked) => {
+                match tag {
+                    Some(tag) => OverlaySelection::tag(tag).map(Some),
+                    // Only `-Zoverlay-convention` enables the shared prefix without a tag.
+                    None => Ok(unstable
+                        .overlay_convention
+                        .then_some(OverlaySelection::SharedPrefix)),
+                }
+            }
+        }
     }
 
     /// Gets the [`Source`] for a given [`SourceId`] without performing any source replacement.
     fn load_with_local_overlay(&self, id: SourceId) -> CargoResult<Box<dyn Source + 'gctx>> {
-        let src = id.load_with_overlay_mode(self.gctx, self.overlay_mode(id)?)?;
+        let selection = self.overlay_selection(id, OverlayQuery::AutoSelect)?;
+        let src = id.load_with_overlay_selection(self.gctx, selection)?;
         if let Some(overlay_id) = self.local_overlays.get(&id) {
             let overlay = overlay_id.load(self.gctx())?;
             Ok(Box::new(DependencyConfusionThreatOverlaySource::new(
@@ -331,6 +390,7 @@ restore the source replacement configuration to continue the build
                 id: src,
                 replace_with,
                 overlay: def.overlay,
+                overlay_tag: def.overlay_tag,
             },
         )?;
 

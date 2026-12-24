@@ -201,9 +201,9 @@ use serde::Serialize;
 use tar::{Archive, EntryType};
 use tracing::debug;
 
-use crate::context::OverlayMode;
 use crate::sources::PathSource;
 use crate::sources::source::MaybePackage;
+use crate::sources::source::OverlaySelection;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::util::VersionReqMatchMode;
@@ -507,8 +507,8 @@ impl<'gctx> RegistrySource<'gctx> {
     }
 
     /// Configure automatic overlay selection for index queries.
-    pub(crate) fn with_overlay_mode(mut self, overlay_mode: OverlayMode) -> Self {
-        self.index.overlay_mode = overlay_mode;
+    pub(crate) fn with_overlay_selection(mut self, selection: Option<OverlaySelection>) -> Self {
+        self.index.overlay_selection = selection;
         self
     }
 

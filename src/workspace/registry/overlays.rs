@@ -1,8 +1,12 @@
 //! Resolve overlays and record their upstream registries in the lockfile.
 
-use super::{InternedString, LockedMap, PackageRegistry};
+use super::{InternedString, Kind, LockedMap, PackageRegistry, query_with_context};
 use crate::resolver::Resolve;
-use crate::util::{CanonicalUrl, CargoResult, VersionReqMatchMode, is_overlay};
+use crate::sources::IndexSummary;
+use crate::sources::source::{QueryKind, Source};
+use crate::util::{
+    CanonicalUrl, CargoResult, OptVersionReq, VersionReqMatchMode, is_overlay, upstream_version,
+};
 use crate::workspace::{Dependency, PackageId, SourceId, Summary};
 use cargo_util::collections::HashMap;
 
@@ -89,6 +93,57 @@ fn matches_overlay_requirement(dep: &Dependency, id: PackageId) -> bool {
     dep.matches_ignoring_source(id, overlay_match_mode(dep, id))
 }
 
+async fn has_upstream_base(primary: &dyn Source, base: &Dependency) -> CargoResult<bool> {
+    // An overlay can replace a yanked or unavailable release.
+    let entries = primary.query_vec(base, QueryKind::RejectedVersions).await?;
+    Ok(entries.iter().any(|entry| {
+        matches!(
+            entry,
+            IndexSummary::Candidate(_) | IndexSummary::Yanked(_) | IndexSummary::Unavailable(_)
+        )
+    }))
+}
+
+enum OverlayEligibility {
+    Eligible,
+    Ineligible,
+    // Ordinary resolution skips collisions, but `--precise` reports them.
+    Collision,
+}
+
+async fn check_overlay(
+    primary: &dyn Source,
+    dep: &Dependency,
+    entry: &IndexSummary,
+) -> CargoResult<OverlayEligibility> {
+    let IndexSummary::Candidate(summary) = entry else {
+        return Ok(OverlayEligibility::Ineligible);
+    };
+    let id = summary.package_id();
+    if !is_overlay(id.version()) || !matches_overlay_requirement(dep, id) {
+        return Ok(OverlayEligibility::Ineligible);
+    }
+
+    // Keep the base and collision checks separate for simplicity while overlays
+    // are unstable, even if this means scanning the crate's version list twice.
+    let mut exact = dep.clone();
+    exact.set_version_req(OptVersionReq::exact(&upstream_version(id.version())));
+    if !has_upstream_base(primary, &exact).await? {
+        return Ok(OverlayEligibility::Ineligible);
+    }
+
+    // The original query may have excluded this version as a prerelease.
+    exact.set_version_req(OptVersionReq::exact(id.version()));
+    let collisions = primary
+        .query_vec(&exact, QueryKind::RejectedVersions)
+        .await?;
+    if collisions.is_empty() {
+        Ok(OverlayEligibility::Eligible)
+    } else {
+        Ok(OverlayEligibility::Collision)
+    }
+}
+
 impl PackageRegistry<'_> {
     /// Register overlays for dependencies that stay locked.
     pub(crate) fn register_previous_overlays(
@@ -168,5 +223,47 @@ impl PackageRegistry<'_> {
     pub(crate) fn has_locked_overlay_for(&self, dep: &Dependency) -> bool {
         !self.locked_overlays.is_empty()
             && find_locked_overlay_for(&self.locked_overlays, dep).is_some()
+    }
+
+    async fn query_overlay_registry(
+        &self,
+        query: &Dependency,
+        kind: QueryKind,
+    ) -> CargoResult<Vec<IndexSummary>> {
+        let id = query.source_id();
+        self.ensure_loaded(id, Kind::Normal)?;
+        let registry = self.sources.borrow().get(id).unwrap().clone();
+        registry.query_vec(query, kind).await
+    }
+
+    /// Query both registries for compatible releases and let the resolver select one.
+    pub(super) async fn query_with_overlays(
+        &self,
+        provider_id: SourceId,
+        dep: &Dependency,
+        primary: &dyn Source,
+        f: &mut dyn FnMut(IndexSummary),
+    ) -> CargoResult<()> {
+        if let Some((loaded, _)) = self.source_ids.borrow().get(&provider_id)
+            && loaded
+                .precise_registry_version(&dep.package_name())
+                .is_some()
+        {
+            anyhow::bail!("cannot use `--precise` across overlay registries");
+        }
+        // Forward primary candidates directly. Overlays need additional
+        // checks before we can pass them to the resolver.
+        query_with_context(primary, dep, QueryKind::Exact, f).await?;
+        let name = dep.package_name();
+        let query = Dependency::parse(name, None, provider_id)?;
+        let overlays = self
+            .query_overlay_registry(&query, QueryKind::Exact)
+            .await?;
+        for entry in overlays {
+            if let OverlayEligibility::Eligible = check_overlay(primary, dep, &entry).await? {
+                f(entry);
+            }
+        }
+        Ok(())
     }
 }

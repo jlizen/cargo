@@ -773,6 +773,17 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                     });
                     f(summary)
                 };
+                if kind == QueryKind::Exact
+                    && !dep.is_locked()
+                    && patches.is_empty()
+                    && let Some(id) = self.source_config.overlay_provider(dep.source_id())
+                    && source
+                        .source_id()
+                        .precise_registry_version(&dep.package_name())
+                        .is_none()
+                {
+                    return self.query_with_overlays(id, dep, &*source, callback).await;
+                }
                 return query_with_context(&*source, dep, kind, callback).await;
             }
 

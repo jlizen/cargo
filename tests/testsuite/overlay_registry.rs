@@ -44,8 +44,8 @@ fn local_tag_with_an_overlay_registry() {
     for version in ["1.2.4-0.debian.1", "1.2.4-0.ubuntu.1"] {
         Package::new("foo", version).alternative(true).publish();
     }
-    p.cargo("tree -Zoverlay-tag -Zoverlay-convention")
-        .masquerade_as_nightly_cargo(&["overlay-tag", "overlay-convention"])
+    p.cargo("tree -Zoverlay-registry -Zoverlay-tag -Zoverlay-convention")
+        .masquerade_as_nightly_cargo(&["overlay-registry", "overlay-tag", "overlay-convention"])
         .arg("--config")
         .arg("source.crates-io.overlay-tag='debian'")
         .arg("--config")

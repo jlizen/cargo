@@ -10,7 +10,7 @@ use crate::util::{
     upstream_version,
 };
 use crate::workspace::{Dependency, PackageId, SourceId, Summary};
-use cargo_util::collections::{HashMap, HashSet};
+use cargo_util::collections::{HashMap, HashSet, IndexMap};
 
 // Group by crate name to narrow the search when the caller only has a
 // Dependency and doesn't yet know the provider's PackageId.
@@ -93,6 +93,20 @@ fn overlay_match_mode(dep: &Dependency, id: PackageId) -> VersionReqMatchMode {
 
 fn matches_overlay_requirement(dep: &Dependency, id: PackageId) -> bool {
     dep.matches_ignoring_source(id, overlay_match_mode(dep, id))
+}
+
+fn retain_compatible_overlays(dep: &Dependency, entries: &mut Vec<IndexSummary>) {
+    // Use the declared requirement so a lock on the current release allows updates.
+    let req = match dep.version_req() {
+        OptVersionReq::Locked(_, req) | OptVersionReq::Precise(_, req) => {
+            &OptVersionReq::Req(req.clone())
+        }
+        req => req,
+    };
+    entries.retain(|entry| {
+        let id = entry.package_id();
+        req.matches(id.version(), overlay_match_mode(dep, id))
+    });
 }
 
 async fn has_upstream_base(primary: &dyn Source, base: &Dependency) -> CargoResult<bool> {
@@ -362,6 +376,95 @@ impl PackageRegistry<'_> {
             }
         }
         anyhow::bail!("no eligible overlay for `{name}@{version}`")
+    }
+
+    /// Only suggest releases when the user has opted out of automatic selection.
+    pub(crate) fn should_suggest_overlays(&self) -> bool {
+        self.source_config.overlay_mode == Some(OverlayMode::Manual) && self.overlay_only.is_empty()
+    }
+
+    /// Suggest the newest overlay allowed by every dependency on each package.
+    pub(crate) async fn available_overlays(
+        &self,
+        resolve: &Resolve,
+        ids: impl Iterator<Item = PackageId>,
+    ) -> Vec<(PackageId, &'static semver::Version)> {
+        let mut candidates = IndexMap::default();
+        for id in ids {
+            if let Some(updates) = self.newer_overlays(resolve, id).await {
+                candidates.insert(id, updates);
+            }
+        }
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+
+        // Each dependency on the same package can rule out different revisions.
+        for (id, deps) in resolve
+            .iter()
+            .flat_map(|pkg| resolve.deps_not_replaced(pkg))
+        {
+            let Some((_, entries)) = candidates.get_mut(&id) else {
+                continue;
+            };
+            for dep in deps {
+                retain_compatible_overlays(dep, entries);
+            }
+        }
+
+        let mut suggestions = Vec::new();
+        for (id, (primary, entries)) in candidates {
+            if let Some(version) = self.latest_eligible_overlay(primary, entries).await {
+                suggestions.push((id, version));
+            }
+        }
+        suggestions
+    }
+
+    async fn newer_overlays(
+        &self,
+        resolve: &Resolve,
+        id: PackageId,
+    ) -> Option<(SourceId, Vec<IndexSummary>)> {
+        let primary = match resolve.overlays().get(&id) {
+            Some(&primary) => primary,
+            None if id.version().pre.is_empty() => id.source_id(),
+            None => return None,
+        };
+        let provider = self.source_config.overlay_provider(primary)?;
+        let mut query = Dependency::parse(id.name(), None, provider).ok()?;
+        query.set_version_req(OptVersionReq::overlay_candidates(id.version()));
+        // A failed lookup for a suggestion should not prevent an upstream build.
+        let mut entries = self
+            .query_overlay_registry(&query, QueryKind::Exact)
+            .await
+            .ok()?;
+        entries.retain(|entry| {
+            let version = entry.package_id().version();
+            matches!(entry, IndexSummary::Candidate(_))
+                && version != id.version()
+                && is_overlay_update(version, id.version())
+        });
+        (!entries.is_empty()).then_some((primary, entries))
+    }
+
+    async fn latest_eligible_overlay(
+        &self,
+        primary: SourceId,
+        mut entries: Vec<IndexSummary>,
+    ) -> Option<&'static semver::Version> {
+        let name = entries.first()?.package_id().name();
+        let source = self.sources.borrow().get(primary)?.clone();
+        let dep = Dependency::parse(name, None, primary).ok()?;
+        entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.package_id().version()));
+        for entry in entries {
+            if let OverlayEligibility::Eligible =
+                check_overlay(&*source, &dep, &entry).await.ok()?
+            {
+                return Some(entry.package_id().version());
+            }
+        }
+        None
     }
 
     /// Offer each locked release and newer overlays of the same upstream version.

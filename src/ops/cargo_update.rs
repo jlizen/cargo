@@ -250,7 +250,7 @@ fn print_lockfile_generation(
         };
         match change.kind {
             PackageChangeKind::Added => {
-                let possibilities = if let Some(query) = change.alternatives_query() {
+                let possibilities = if let Some(query) = change.alternatives_query(resolve) {
                     crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?
                 } else {
                     vec![]
@@ -279,7 +279,8 @@ fn print_lockfile_generation(
         }
     }
 
-    Ok(())
+    let new = changes.values().filter(|change| change.kind.is_new());
+    report_overlays(ws, resolve, registry, new)
 }
 
 fn print_lockfile_sync(
@@ -309,7 +310,7 @@ fn print_lockfile_sync(
             PackageChangeKind::Added
             | PackageChangeKind::Upgraded
             | PackageChangeKind::Downgraded => {
-                let possibilities = if let Some(query) = change.alternatives_query() {
+                let possibilities = if let Some(query) = change.alternatives_query(resolve) {
                     crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?
                 } else {
                     vec![]
@@ -331,7 +332,8 @@ fn print_lockfile_sync(
         }
     }
 
-    Ok(())
+    let new = changes.values().filter(|change| change.kind.is_new());
+    report_overlays(ws, resolve, registry, new)
 }
 
 fn print_lockfile_updates(
@@ -356,7 +358,7 @@ fn print_lockfile_updates(
     let mut unchanged_too_new = 0;
     let mut unchanged_yanked = 0;
     for change in changes.values() {
-        let possibilities = if let Some(query) = change.alternatives_query() {
+        let possibilities = if let Some(query) = change.alternatives_query(resolve) {
             crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?
         } else {
             vec![]
@@ -443,7 +445,56 @@ fn print_lockfile_updates(
         }
     }
 
-    Ok(())
+    if precise {
+        return Ok(());
+    }
+    let remaining = changes
+        .values()
+        .filter(|change| !matches!(change.kind, PackageChangeKind::Removed));
+    report_overlays(ws, resolve, registry, remaining)
+}
+
+/// Report available downstream releases and suggest a command to apply them.
+fn report_overlays<'a>(
+    ws: &Workspace<'_>,
+    resolve: &Resolve,
+    registry: &PackageRegistry<'_>,
+    changes: impl Iterator<Item = &'a PackageChange>,
+) -> CargoResult<()> {
+    use cargo_util_terminal::report::{Group, Level};
+
+    if !registry.should_suggest_overlays() {
+        return Ok(());
+    }
+    let ids = changes
+        .filter(|change| !change.is_member.unwrap_or(false))
+        .map(|change| change.package_id);
+    let overlays = crate::util::block_on(registry.available_overlays(resolve, ids));
+    let target = match overlays.as_slice() {
+        [] => return Ok(()),
+        [(id, _)] => {
+            let spec = format!("{}@{}", id.name(), id.version());
+            if resolve.query(&spec).is_ok() {
+                format!(" -p {spec}")
+            } else {
+                format!(" -p {}", id.to_spec())
+            }
+        }
+        _ => String::new(),
+    };
+    let mut report: Vec<_> = overlays
+        .iter()
+        .map(|(id, version)| {
+            Group::with_title(
+                Level::NOTE
+                    .secondary_title(format!("downstream release v{version} available for {id}")),
+            )
+        })
+        .collect();
+    report.push(Group::with_title(Level::HELP.secondary_title(format!(
+        "run `cargo update{target} --overlay-only -Zoverlay-registry` to apply downstream releases"
+    ))));
+    ws.gctx().shell().print_report(&report, false)
 }
 
 fn status_locking(
@@ -844,17 +895,24 @@ impl PackageChange {
     }
 
     /// For querying [`PackageRegistry`] for alternative versions to report to the user
-    fn alternatives_query(&self) -> Option<crate::workspace::dependency::Dependency> {
+    fn alternatives_query(
+        &self,
+        resolve: &Resolve,
+    ) -> Option<crate::workspace::dependency::Dependency> {
         if !self.package_id.source_id().is_registry() {
             return None;
         }
 
-        let query = crate::workspace::dependency::Dependency::parse(
+        let mut query = crate::workspace::dependency::Dependency::parse(
             self.package_id.name(),
             None,
             self.package_id.source_id(),
         )
         .expect("already a valid dependency");
+        // Check the locked release for yanks. Report newer overlays separately.
+        if resolve.overlays().contains_key(&self.package_id) {
+            query.set_version_req(crate::util::OptVersionReq::exact(self.package_id.version()));
+        }
         Some(query)
     }
 }

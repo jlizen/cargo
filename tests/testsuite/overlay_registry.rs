@@ -285,18 +285,101 @@ fn manual_mode_skips_new_overlays() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
+[UPDATING] `security` index
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-registry` to apply downstream releases
 
 "#]])
         .run();
     assert_upstream(&p, "1.2.3", &base);
+    p.cargo("tree --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+[DOWNLOADING] crates ...
+[DOWNLOADED] foo v1.2.3 (registry `dummy-registry`)
+
+"#]])
+        .run();
+    p.cargo("tree --frozen -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data("")
+        .run();
     p.cargo("update -Zoverlay-registry")
         .masquerade_as_nightly_cargo(&["overlay-registry"])
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 0 packages to highest compatible versions
+[UPDATING] `security` index
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-registry` to apply downstream releases
 
 "#]])
         .run();
+    assert_upstream(&p, "1.2.3", &base);
+}
+
+#[cargo_test]
+fn one_update_hint_for_multiple_downstream_releases() {
+    let p = manual();
+    p.change_file("Cargo.toml", &(p.read_file("Cargo.toml") + "\nbar = '1'\n"));
+    for name in ["foo", "bar"] {
+        Package::new(name, "1.2.3").publish();
+        Package::new(name, "1.2.4-0.acme.1")
+            .alternative(true)
+            .publish();
+    }
+    p.cargo("generate-lockfile -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 2 packages to highest compatible versions
+[UPDATING] `security` index
+[NOTE] downstream release v1.2.4-0.acme.1 available for bar v1.2.3
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update --overlay-only -Zoverlay-registry` to apply downstream releases
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn update_hint_distinguishes_identical_versions_from_both_registries() {
+    let p = manual();
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml")
+            + "\nfoo2 = { package = 'foo', version = '1', registry = 'alternative' }\n"),
+    );
+    Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.3").alternative(true).publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    p.cargo("generate-lockfile -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+...
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update -p registry+https://github.com/rust-lang/crates.io-index#foo@1.2.3 --overlay-only -Zoverlay-registry` to apply downstream releases
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn missing_overlay_index_does_not_block_a_manual_build() {
+    let p = manual();
+    let base = Package::new("foo", "1.2.3").publish();
+    let missing = p.root().join("missing").to_url();
+    let config = p.read_file(".cargo/config.toml");
+    p.change_file(
+        ".cargo/config.toml",
+        &config.replace(
+            registry::alt_registry_path().to_url().as_str(),
+            missing.as_str(),
+        ),
+    );
+    run(&p, "check");
     assert_upstream(&p, "1.2.3", &base);
 }
 
@@ -531,7 +614,16 @@ fn manual_update_keeps_locked_overlay_until_newer_upstream_release() {
         .alternative(true)
         .publish();
     run(&p, "check --locked");
-    run(&p, "update -p foo");
+    p.cargo("update -p foo -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+...
+[LOCKING] 0 packages to highest compatible versions
+[NOTE] downstream release v1.2.4-0.fix.2 available for foo v1.2.4-0.fix.1 (registry `[ROOT]/alternative-registry`)
+[HELP] run `cargo update -p foo@1.2.4-0.fix.1 --overlay-only -Zoverlay-registry` to apply downstream releases
+
+"#]])
+        .run();
     assert_overlay(&p, "1.2.4-0.fix.1", &first);
     run(&p, "update");
     assert_overlay(&p, "1.2.4-0.fix.1", &first);
@@ -573,13 +665,9 @@ fn locked_overlay_requires_the_same_provider() {
     run(&p, "update");
     run(&p, "check --locked");
     assert_overlay(&p, "1.2.4-0.fix", &overlay);
-    run(&p, "generate-lockfile --offline");
-    assert_overlay(&p, "1.2.4-0.fix", &overlay);
     let lock = p.read_lockfile();
-    run(&p, "check --locked");
-    assert_eq!(p.read_lockfile(), lock);
+    denied(&mut p.cargo("check --locked"));
     p.change_file(".cargo/config.toml", "");
-    denied(&mut p.cargo("check"));
     for command in [
         "check",
         "check --locked",
@@ -1273,6 +1361,21 @@ checksum = "{second}"
     );
     run(&p, "check --locked");
     assert_eq!(p.read_lockfile(), lock);
+
+    Package::new("foo", "1.2.4-0.acme.2")
+        .alternative(true)
+        .publish();
+    run(&p, "update -p foo@1.2.4-0.acme.1 --precise 1.2.4-0.acme.2");
+    p.cargo("tree --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+├── bar v1.0.0
+│   └── foo v2.0.1-0.acme.1 (registry `security`)
+└── foo v1.2.4-0.acme.2 (registry `security`)
+
+"#]])
+        .run();
 }
 
 #[cargo_test]
@@ -1296,6 +1399,41 @@ fn exact_requirement_with_an_overlay() {
 }
 
 #[cargo_test]
+fn suggestion_respects_transitive_overlay_range() {
+    let p = manual();
+    p.change_file("Cargo.toml", &(p.read_file("Cargo.toml") + "\nbar = '1'\n"));
+    Package::new("bar", "1.0.0")
+        .dep("foo", ">=1.2.4-0.acme.1, <=1.2.4-0.acme.2")
+        .publish();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    p.cargo("generate-lockfile -Zoverlay-registry --config")
+        .arg("source.crates-io.overlay='auto'")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .run();
+    let second = Package::new("foo", "1.2.4-0.acme.2")
+        .alternative(true)
+        .publish();
+    Package::new("foo", "1.2.4-0.acme.3")
+        .alternative(true)
+        .publish();
+    p.cargo("update -p foo -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+...
+[LOCKING] 0 packages to highest compatible versions
+[NOTE] downstream release v1.2.4-0.acme.2 available for foo v1.2.4-0.acme.1 (registry `[ROOT]/alternative-registry`)
+[HELP] run `cargo update -p foo@1.2.4-0.acme.1 --overlay-only -Zoverlay-registry` to apply downstream releases
+
+"#]])
+        .run();
+    run(&p, "update -p foo@1.2.4-0.acme.1 --overlay-only");
+    assert_overlay(&p, "1.2.4-0.acme.2", &second);
+}
+
+#[cargo_test]
 fn exact_overlay_requirement_selects_one_revision() {
     let p = setup();
     let version = "1.2.4-0.acme.1";
@@ -1312,6 +1450,16 @@ fn exact_overlay_requirement_selects_one_revision() {
     run(&p, "check");
     assert_overlay(&p, version, &checksum);
     run(&p, "check --locked");
+    p.cargo("update -Zoverlay-registry --config")
+        .arg("source.crates-io.overlay='manual'")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stderr_data(str![[r#"
+...
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+    assert_overlay(&p, version, &checksum);
 
     std::fs::remove_file(p.root().join("Cargo.lock")).unwrap();
     p.cargo("check -Zoverlay-registry --config")

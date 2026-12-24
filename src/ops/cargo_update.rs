@@ -116,10 +116,10 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
                         //       seems like a pretty hokey reason to single out
                         //       the registry as well.
                         if pid.source_id().is_registry() {
-                            pid.source_id().with_precise_registry_version(
-                                pid.name(),
-                                pid.version().clone(),
+                            registry.prepare_precise_registry_update(
+                                pid,
                                 precise,
+                                &previous_resolve,
                             )?
                         } else {
                             pid.source_id().with_git_precise(Some(precise.to_string()))

@@ -146,6 +146,19 @@ async fn check_overlay(
 }
 
 impl PackageRegistry<'_> {
+    /// Defer `--precise` when the requested version could come from either registry.
+    pub(super) fn defer_precise_overlay(&mut self, id: PackageId, source: SourceId) -> SourceId {
+        if let Some((_, to)) = source.precise_registry_version(&id.name())
+            && is_overlay(to)
+        {
+            // Keep the upstream index unrestricted for base and collision checks.
+            // Like add_sources, keep the first precise request for the registry.
+            self.precise_overlay.get_or_insert((id, source));
+            return source.without_precise();
+        }
+        source
+    }
+
     /// Keep locked revisions separate from those eligible for a manual update.
     pub(crate) fn register_previous_overlays(
         &mut self,
@@ -234,6 +247,17 @@ impl PackageRegistry<'_> {
             && find_locked_overlay_for(&self.locked_overlays, dep).is_some()
     }
 
+    /// Return the `--precise` target if `dep` matches the locked package.
+    /// For example, `-p foo@1.2.3` must not constrain `foo = "2"`.
+    fn precise_overlay_for(&self, dep: &Dependency) -> Option<&semver::Version> {
+        let (locked, source) = self.precise_overlay?;
+        if source != dep.source_id() {
+            return None;
+        }
+        let (_, target) = source.precise_registry_version(dep.package_name().as_str())?;
+        matches_overlay_requirement(dep, locked).then_some(target)
+    }
+
     async fn query_overlay_registry(
         &self,
         query: &Dependency,
@@ -245,6 +269,59 @@ impl PackageRegistry<'_> {
         registry.query_vec(query, kind).await
     }
 
+    async fn query_precise_with_overlays(
+        &self,
+        provider_id: SourceId,
+        dep: &Dependency,
+        primary: &dyn Source,
+        version: &semver::Version,
+    ) -> CargoResult<IndexSummary> {
+        let name = dep.package_name();
+        let mut query = Dependency::parse(name, None, provider_id)?;
+        let mut req = OptVersionReq::Any;
+        req.precise_to(version);
+        query.set_version_req(req);
+
+        // Distinguish a missing overlay from an unusable one so we don't
+        // silently select the same version from the primary registry.
+        let overlays = self
+            .query_overlay_registry(&query, QueryKind::RejectedVersions)
+            .await?;
+        if overlays.is_empty() {
+            // The precise query checks the requested version alone. A primary
+            // prerelease must also satisfy the original manifest requirement.
+            query.set_source_id(dep.source_id());
+            let mode = self.gctx.version_req_match_mode();
+            for entry in primary.query_vec(&query, QueryKind::Exact).await? {
+                if let IndexSummary::Candidate(summary) = &entry {
+                    anyhow::ensure!(
+                        dep.matches(summary, mode),
+                        "`{name}@{version}` does not satisfy `{}`",
+                        dep.version_req()
+                    );
+                    return Ok(entry);
+                }
+            }
+            anyhow::bail!("no matching release for `{name}@{version}`");
+        }
+
+        for entry in overlays {
+            match check_overlay(primary, dep, &entry).await? {
+                OverlayEligibility::Eligible => return Ok(entry),
+                OverlayEligibility::Ineligible => continue,
+                OverlayEligibility::Collision => {
+                    let version = entry.package_id().version();
+                    anyhow::bail!(
+                        "`{name}@{version}` exists in both `{}` and `{}`",
+                        dep.source_id().url(),
+                        provider_id.url()
+                    );
+                }
+            }
+        }
+        anyhow::bail!("no eligible overlay for `{name}@{version}`")
+    }
+
     /// Query both registries for compatible releases and let the resolver select one.
     pub(super) async fn query_with_overlays(
         &self,
@@ -253,13 +330,14 @@ impl PackageRegistry<'_> {
         primary: &dyn Source,
         f: &mut dyn FnMut(IndexSummary),
     ) -> CargoResult<()> {
-        if let Some((loaded, _)) = self.source_ids.borrow().get(&provider_id)
-            && loaded
-                .precise_registry_version(&dep.package_name())
-                .is_some()
-        {
-            anyhow::bail!("cannot use `--precise` across overlay registries");
+        if let Some(version) = self.precise_overlay_for(dep) {
+            let entry = self
+                .query_precise_with_overlays(provider_id, dep, primary, version)
+                .await?;
+            f(entry);
+            return Ok(());
         }
+
         // Forward primary candidates directly. Overlays need additional
         // checks before we can pass them to the resolver.
         query_with_context(primary, dep, QueryKind::Exact, f).await?;

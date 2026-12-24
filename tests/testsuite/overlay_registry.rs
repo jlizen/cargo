@@ -1032,12 +1032,16 @@ fn exact_requirement_with_an_overlay() {
         "Cargo.toml",
         &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
     );
-    Package::new("foo", "1.2.3").publish();
+    let base = Package::new("foo", "1.2.3").publish();
     let checksum = Package::new("foo", "1.2.4-0.acme.1")
         .alternative(true)
         .publish();
     run(&p, "check");
     assert_overlay(&p, "1.2.4-0.acme.1", &checksum);
+    run(&p, "check --locked");
+
+    run(&p, "update -p foo --precise 1.2.3");
+    assert_upstream(&p, "1.2.3", &base);
     run(&p, "check --locked");
 }
 
@@ -1065,6 +1069,34 @@ fn exact_overlay_requirement_selects_one_revision() {
         .masquerade_as_nightly_cargo(&["overlay-registry"])
         .run();
     assert_overlay(&p, version, &checksum);
+}
+
+#[cargo_test]
+fn primary_prerelease_does_not_satisfy_an_exact_base_requirement() {
+    let p = manual();
+    let upstream = Package::new("foo", "1.2.3").publish();
+    let version = "1.2.4-0.acme.1";
+    let checksum = Package::new("foo", version).publish();
+    run(&p, "generate-lockfile");
+    run(&p, &format!("update -p foo --precise {version}"));
+    assert_upstream(&p, version, &checksum);
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
+    );
+    run(&p, "check");
+    assert_upstream(&p, "1.2.3", &upstream);
+    p.cargo(&format!(
+        "update -p foo --precise {version} -Zoverlay-registry"
+    ))
+    .masquerade_as_nightly_cargo(&["overlay-registry"])
+    .with_status(101)
+    .with_stderr_data(str![[r#"
+...
+[..]`foo@1.2.4-0.acme.1` does not satisfy `=1.2.3`
+...
+"#]])
+    .run();
 }
 
 #[cargo_test]
@@ -1118,6 +1150,46 @@ fn precise_primary_prerelease_without_an_overlay_registry() {
 }
 
 #[cargo_test]
+fn precise_overlay_updates_in_manual_mode() {
+    check_precise_updates(manual());
+}
+
+#[cargo_test]
+fn precise_overlay_updates_in_auto_mode() {
+    check_precise_updates(setup());
+}
+
+fn check_precise_updates(p: Project) {
+    let base = Package::new("foo", "1.2.3").publish();
+    p.cargo("generate-lockfile").run();
+    let first = Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    let second = Package::new("foo", "1.2.4-0.acme.2")
+        .alternative(true)
+        .publish();
+    let newer = Package::new("foo", "1.2.4").publish();
+    Package::new("foo", "1.2.5").publish();
+
+    for (version, checksum, is_overlay) in [
+        ("1.2.4-0.acme.1", &first, true),
+        ("1.2.4-0.acme.2", &second, true),
+        ("1.2.4-0.acme.1", &first, true),
+        ("1.2.3", &base, false),
+        ("1.2.4-0.acme.2", &second, true),
+        ("1.2.4", &newer, false),
+    ] {
+        run(&p, &format!("update -p foo --precise {version}"));
+        if is_overlay {
+            assert_overlay(&p, version, checksum);
+        } else {
+            assert_upstream(&p, version, checksum);
+        }
+        run(&p, "check --locked");
+    }
+}
+
+#[cargo_test]
 fn missing_precise_overlay_does_not_fall_back() {
     let p = setup();
     Package::new("foo", "1.2.3").publish();
@@ -1132,9 +1204,109 @@ fn missing_precise_overlay_does_not_fall_back() {
         .with_status(101)
         .with_stderr_data(str![[r#"
 ...
-[..]cannot use `--precise` across overlay registries
+[..]no matching release for `foo@1.2.4-0.acme.2`
 ...
 "#]])
         .run();
     assert_eq!(lock, p.read_lockfile());
+}
+
+#[cargo_test]
+fn precise_unavailable_overlay_does_not_fall_back_to_the_primary() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    run(&p, "generate-lockfile");
+    let lock = p.read_lockfile();
+
+    let version = "1.2.4-0.acme.1";
+    Package::new("foo", version).publish();
+    Package::new("foo", version)
+        .alternative(true)
+        .availability(Package::UNAVAILABLE)
+        .publish();
+    p.cargo(&format!(
+        "update -p foo --precise {version} -Zoverlay-registry -Zversion-availability"
+    ))
+    .masquerade_as_nightly_cargo(&["overlay-registry", "version-availability"])
+    .with_status(101)
+    .with_stderr_data(str![[r#"
+...
+[..]no eligible overlay for `foo@1.2.4-0.acme.1`
+...
+"#]])
+    .run();
+    assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
+fn precise_overlay_cannot_shadow_an_upstream_release() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    run(&p, "generate-lockfile");
+    let lock = p.read_lockfile();
+
+    let version = "1.2.4-0.acme.1";
+    Package::new("foo", version).publish();
+    Package::new("foo", version).alternative(true).publish();
+    Package::new("foo", "1.2.4").publish();
+    p.cargo(&format!(
+        "update -p foo --precise {version} -Zoverlay-registry"
+    ))
+    .masquerade_as_nightly_cargo(&["overlay-registry"])
+    .with_status(101)
+    .with_stderr_data(str![[r#"
+...
+[..]`foo@1.2.4-0.acme.1` exists in both `https://github.com/rust-lang/crates.io-index` and `[ROOTURL]/alternative-registry`
+...
+"#]])
+    .run();
+    assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
+fn precise_update_matches_the_primary_prerelease_against_the_manifest() {
+    let p = manual();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "1.2.4-0"),
+    );
+    let version = "1.2.4-0.acme.1";
+    let primary = Package::new("foo", version).publish();
+    run(&p, "generate-lockfile");
+    assert_upstream(&p, version, &primary);
+
+    let stable = Package::new("foo", "1.2.4").publish();
+    Package::new("foo", "1.2.5").publish();
+    run(&p, "update -p foo --precise 1.2.4");
+    assert_upstream(&p, "1.2.4", &stable);
+}
+
+#[cargo_test]
+fn precise_prerelease_from_the_primary_keeps_its_source() {
+    let p = manual();
+    let base = Package::new("foo", "1.2.3").publish();
+    run(&p, "generate-lockfile");
+
+    let version = "1.2.4-0.acme.1";
+    let primary = Package::new("foo", version).publish();
+    Package::new("foo", "1.2.4-0.other.1")
+        .alternative(true)
+        .publish();
+    run(&p, &format!("update -p foo --precise {version}"));
+    let lock = p.read_lockfile();
+    assert_upstream(&p, version, &primary);
+    run(&p, "check --locked");
+    assert_eq!(p.read_lockfile(), lock);
+
+    run(&p, "update -p foo");
+    assert_upstream(&p, "1.2.3", &base);
+    run(&p, &format!("update -p foo --precise {version}"));
+    run(&p, "update");
+    assert_upstream(&p, "1.2.3", &base);
+
+    Package::new("foo", "1.2.4").publish();
+    run(&p, &format!("update -p foo --precise {version}"));
+    assert_upstream(&p, version, &primary);
+    run(&p, "update -p foo --precise 1.2.3");
+    assert_upstream(&p, "1.2.3", &base);
 }

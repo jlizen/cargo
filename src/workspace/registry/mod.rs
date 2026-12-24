@@ -21,6 +21,7 @@ use itertools::Itertools;
 use tracing::{debug, trace};
 use url::Url;
 
+use crate::resolver::Resolve;
 use crate::sources::IndexSummary;
 use crate::sources::config::SourceConfigMap;
 use crate::sources::source::QueryKind;
@@ -29,7 +30,7 @@ use crate::sources::source::SourceMap;
 use crate::util::VersionReqMatchMode;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
-use crate::util::{CanonicalUrl, GlobalContext};
+use crate::util::{CanonicalUrl, GlobalContext, upstream_version};
 use crate::workspace::{Dependency, PackageId, PackageSet, Patch, SourceId, Summary};
 
 /// An abstraction provides a set of methods for querying source information
@@ -117,6 +118,8 @@ pub struct PackageRegistry<'gctx> {
     /// In manual mode, these revisions can compete with upstream releases
     /// during an update without admitting new overlays.
     retained_overlays: HashMap<InternedString, Vec<PackageId>>,
+    /// The locked package and its precise update across registries.
+    precise_overlay: Option<(PackageId, SourceId)>,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -212,6 +215,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             locked: HashMap::default(),
             locked_overlays: HashMap::default(),
             retained_overlays: HashMap::default(),
+            precise_overlay: None,
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -263,6 +267,24 @@ impl<'gctx> PackageRegistry<'gctx> {
         // regardless of which source is used and how it happens to behave this time
         self.gctx.debug_assert_shell_not_borrowed();
         Ok(())
+    }
+
+    /// Apply `--precise` to the registry named by the dependency.
+    pub(crate) fn prepare_precise_registry_update(
+        &mut self,
+        id: PackageId,
+        precise: &str,
+        previous: &Resolve,
+    ) -> CargoResult<SourceId> {
+        let (source, from) = match previous.overlays().get(&id) {
+            Some(&primary) => (primary, upstream_version(id.version())),
+            None => (id.source_id(), id.version().clone()),
+        };
+        let source = source.with_precise_registry_version(id.name(), from, precise)?;
+        if self.source_config.overlay_provider(source).is_some() {
+            return Ok(self.defer_precise_overlay(id, source));
+        }
+        Ok(source)
     }
 
     pub fn add_sources(&mut self, ids: impl IntoIterator<Item = SourceId>) -> CargoResult<()> {

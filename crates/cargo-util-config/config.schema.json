@@ -1681,6 +1681,13 @@
             "null"
           ]
         },
+        "overlay-with": {
+          "description": "Name of the registry that supplies overlays for this source.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "git": {
           "description": "A git source. Value is a URL.",
           "anyOf": [

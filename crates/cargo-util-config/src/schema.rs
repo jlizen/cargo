@@ -319,6 +319,8 @@ pub struct SourceConfigDef {
     pub overlay: Option<OverlayMode>,
     /// The tag that follows `0.` in eligible overlay versions.
     pub overlay_tag: Option<String>,
+    /// Name of the registry that supplies overlays for this source.
+    pub overlay_with: Option<String>,
     /// A git source. Value is a URL.
     pub git: OptValue<String>,
     /// The git branch.

@@ -17,7 +17,7 @@ use crate::sources::IndexSummary;
 use crate::sources::source::QueryKind;
 use crate::util::cache_lock::CacheLockMode;
 use crate::util::style;
-use crate::util::{CargoResult, VersionExt};
+use crate::util::{CargoResult, VersionExt, is_overlay};
 use crate::workspace::Registry as _;
 use crate::workspace::registry::PackageRegistry;
 use crate::workspace::{PackageId, PackageIdSpec, PackageIdSpecQuery};
@@ -153,6 +153,16 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
         });
 
         registry.add_sources(sources)?;
+    }
+
+    if opts.gctx.cli_unstable().overlay_convention {
+        // Updating a parent also unlocks its dependencies. Keep their overlays
+        // eligible unless the user requested a specific version of that package.
+        registry.retain_overlays(previous_resolve.iter().filter(|id| {
+            id.source_id().is_registry()
+                && is_overlay(id.version())
+                && (opts.precise.is_none() || !to_avoid.contains(id))
+        }));
     }
 
     // Here we place an artificial limitation that all non-registry sources

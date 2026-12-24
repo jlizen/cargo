@@ -166,11 +166,6 @@ required by package `consumer v0.0.0 ([ROOT]/foo)`
     );
     p.cargo("update --offline -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
-        .with_status(101)
-        .with_stderr_data(str![[r#"
-[ERROR] failed to select a version for the requirement `foo = "^1.2.3"`
-...
-"#]])
         .run();
     p.cargo("tree --frozen -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
@@ -295,7 +290,7 @@ fn manual_overlay_update() {
             str![[r#"
 ...
 name = "foo"
-version = "1.2.3"
+version = "1.2.4-0.debian.1"
 ...
 "#]],
         );

@@ -483,6 +483,10 @@ Suppose `vendor` contains `foo` version `1.2.3` and its overlay
 `1.2.4-0.acme.1`. With `foo = "1.2.3"` and no lockfile,
 Cargo selects the overlay.
 
+In the default `"manual"` mode, `cargo update -Zoverlay-convention` keeps the locked
+overlay eligible and can select a newer stable release. It won't automatically
+adopt a later overlay revision.
+
 ## sbom
 * Tracking Issue: [#13709](https://github.com/rust-lang/cargo/pull/13709)
 * RFC: [#3553](https://github.com/rust-lang/rfcs/pull/3553)

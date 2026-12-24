@@ -75,6 +75,7 @@ Each new feature described below should explain how to use it.
     * [direct-minimal-versions](#direct-minimal-versions) — Forces the resolver to use the lowest compatible version instead of the highest.
     * [public-dependency](#public-dependency) --- Allows dependencies to be classified as either public or private.
     * [msrv-policy](#msrv-policy) --- MSRV-aware resolver and version selection
+    * [overlay-registry](#overlay-registry) --- Resolve downstream releases from a separate overlay registry.
     * [prerelease](#prerelease) --- Allows pre-release versions to be selected with `update --precise`
     * [sbom](#sbom) --- Generates SBOM pre-cursor files for compiled artifacts
     * [feature-unification](#feature-unification) --- Enable new feature unification modes in workspaces
@@ -460,6 +461,85 @@ Without the flag, Cargo considers `0.1.2-pre.0` incompatible with `0.1.1` again
 and may either downgrade `my-dependency` back to `0.1.1` or fail with a resolution error.
 
 The same pre-release matching also applies when matching `[patch]` entries against dependency requirements.
+
+## overlay-registry
+
+```toml
+# .cargo/config.toml
+[source.crates-io]
+overlay-with = "security"
+
+[source.security]
+registry = "https://security.example.com/index.git"
+```
+
+With `-Zoverlay-registry`, setting `overlay-with` enables automatic selection
+of downstream releases. The flag also enables [`-Zprerelease`](#prerelease) for all sources.
+
+Downstream releases use the next patch number and `-0.` followed by a label
+of ASCII letters. Additional dotted identifiers follow SemVer prerelease rules.
+For example, `foo = "1.2.3"` can select `1.2.4-0.acme.1`
+from `security`.
+
+The overlay registry must use a Git index. The upstream registry can use
+either a Git or a sparse index. Builds and installs that use a locked overlay
+require `-Zoverlay-registry` and the same overlay registry, even offline.
+
+### Exact version requirements {#overlay-exact-version-requirements}
+
+`foo = "=1.2.3"` accepts both `1.2.3` and eligible overlays for that version.
+Use `foo = "=1.2.4-0.acme.1"` to require that specific revision.
+
+### Dependencies of downstream releases
+
+A downstream release can depend on an upstream version, an overlay of that
+version, or a fork hosted only in the same overlay registry.
+For a fork, the downstream release must pin an exact downstream version
+(for example, `bar-fork = "=1.0.1-0.acme.1"`).
+
+### Updating with overlays
+
+Set `overlay = "manual"` under `[source.crates-io]` to keep the locked overlay
+eligible on update without adopting later revisions automatically.
+Cargo can still select a newer upstream release.
+
+In either mode, `cargo update -Zoverlay-registry --overlay-only` applies overlays to
+versions in an existing `Cargo.lock`. Cargo can add or upgrade dependencies
+when an overlay requires it. Use `-p foo` to select overlays for `foo` alone,
+or `-p foo --recursive` to include its dependencies.
+
+`--precise` names the release to lock. Even with `foo = "=1.2.3"` in `Cargo.toml`,
+`cargo update -Zoverlay-registry -p foo --precise 1.2.3` selects the upstream
+release. Use `--precise 1.2.4-0.acme.1` to select the overlay.
+If both registries publish the requested downstream version, `--precise` fails.
+
+### Packaging with overlays
+
+`cargo package` and `cargo publish` resolve the packaged `Cargo.lock` without
+the overlay registry. Packaging fails if the manifest requires a version
+available only there. The workspace lockfile keeps its overlays.
+
+### Local overlays
+
+To keep resolving upstream crates from crates.io, replace only the overlay
+registry in `.cargo/config.toml`.
+
+```toml
+[source.crates-io]
+overlay-with = "security"
+
+[source.security]
+registry = "https://security.example.com/index.git"
+replace-with = "installed"
+
+[source.installed]
+local-registry = "/usr/share/cargo/overlays"
+# For unpacked crates, use directory instead.
+# directory = "/usr/share/cargo/overlays"
+```
+
+Cargo records the URL of `security` in `Cargo.lock`. With this workaround,
+Cargo reads overlays locally, so no registry needs to exist at that URL.
 
 ## sbom
 * Tracking Issue: [#13709](https://github.com/rust-lang/cargo/pull/13709)

@@ -1,7 +1,7 @@
 //! Opt into an overlay registry advertised in the primary index.
 
 use cargo_test_support::registry::{self, Package, RegistryBuilder, TestRegistry};
-use cargo_test_support::{Project, project, str};
+use cargo_test_support::{Execs, Project, project, str};
 
 use crate::prelude::*;
 
@@ -80,4 +80,95 @@ fn overlay_registry_alone_ignores_advertisements() {
         .masquerade_as_nightly_cargo(&["overlay-registry"])
         .run();
     assert_upstream(&p);
+}
+
+fn cargo(p: &Project, command: &str) -> Execs {
+    let mut cmd = p.cargo(command);
+    cmd.arg("-Zadvertised-overlay-registry")
+        .masquerade_as_nightly_cargo(&["advertised-overlay-registry"]);
+    cmd
+}
+
+#[cargo_test]
+fn default_manual_mode_suggests_then_applies_the_requested_release() {
+    let (_primary, p) = setup();
+    p.change_file(".cargo/config.toml", "");
+    for command in [
+        "generate-lockfile -Zadvertised-overlay-registry",
+        "generate-lockfile -Zadvertised-overlay-registry -Zoverlay-registry",
+    ] {
+        p.cargo(command)
+            .masquerade_as_nightly_cargo(&["advertised-overlay-registry", "overlay-registry"])
+            .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 1 package to highest compatible version
+
+"#]])
+            .run();
+        assert_upstream(&p);
+    }
+}
+
+#[cargo_test]
+fn auto_selection_and_cached_replay() {
+    let (_primary, p) = setup();
+    cargo(&p, "update").run();
+    assert_upstream(&p);
+}
+
+#[cargo_test]
+fn invalid_advertised_url_is_checked_only_after_opt_in() {
+    let (_primary, p) = setup();
+    advertise(Some("invalid"));
+    p.cargo("check").run();
+    p.change_file(".cargo/config.toml", "");
+    cargo(&p, "update").run();
+}
+
+#[cargo_test]
+fn explicit_provider_wins_over_self_reference() {
+    let (primary, p) = setup();
+    advertise(Some(primary.index_url().as_str()));
+    p.cargo("generate-lockfile").run();
+    cargo(&p, "update foo --precise 1.2.3").run();
+    p.change_file(
+        ".cargo/config.toml",
+        &format!("{AUTO}\n[source.crates-io]\noverlay-with = 'security'"),
+    );
+    cargo(&p, "update")
+        .arg("--config")
+        .arg("source.crates-io.overlay='manual'")
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[LOCKING] 0 packages to highest compatible versions
+
+"#]])
+        .run();
+    assert_upstream(&p);
+    cargo(&p, "update").run();
+    assert_upstream(&p);
+    cargo(&p, "check --locked")
+        .arg("--config")
+        .arg("source.crates-io.overlay='manual'")
+        .run();
+}
+
+#[cargo_test]
+fn published_install_requires_opt_in() {
+    let (_primary, p) = setup();
+    cargo(&p, "generate-lockfile").run();
+    Package::new("consumer", "0.0.0")
+        .dep("foo", "1.2.3")
+        .file("Cargo.lock", &p.read_lockfile())
+        .file(
+            "src/main.rs",
+            r#"fn main() { println!("{}", foo::ORIGIN); }"#,
+        )
+        .publish();
+    let install = "install consumer --debug --locked";
+    cargo(&p, install).run();
+    let bin = cargo_test_support::paths::cargo_home()
+        .join("bin")
+        .join(cargo_test_support::install::exe("consumer"));
+    p.process(bin).with_stdout_data("primary\n").run();
 }

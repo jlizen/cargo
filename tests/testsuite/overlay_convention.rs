@@ -387,6 +387,12 @@ fn opt_in_is_local_to_one_registry() {
     );
     p.cargo("generate-lockfile -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .with_stderr_data(str![[r#"
+...
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention` to apply downstream releases
+
+"#]])
         .run();
     p.assert_file(
         "Cargo.lock",
@@ -522,7 +528,6 @@ checksum = "{first}"
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 0 packages to highest compatible versions
-[NOTE] pass `--verbose` to see 1 unchanged dependency behind latest
 
 "#]])
         .run();
@@ -785,6 +790,8 @@ fn report_available_overlay_in_manual_mode() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
+[NOTE] downstream release v1.2.4-0.acme.2 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
         .run();
@@ -806,6 +813,8 @@ fn report_available_overlay_in_manual_mode() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 0 packages to highest compatible versions
+[NOTE] downstream release v1.2.4-0.acme.2 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
         .run();
@@ -840,7 +849,8 @@ fn report_newer_overlay_on_manual_update() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 0 packages to highest compatible versions
-[NOTE] pass `--verbose` to see 1 unchanged dependency behind latest
+[NOTE] downstream release v1.2.4-0.acme.2 available for foo v1.2.4-0.acme.1
+[HELP] run `cargo update -p foo@1.2.4-0.acme.1 --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
         .run();
@@ -894,7 +904,8 @@ fn suggestion_respects_transitive_overlay_range() {
             .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 0 packages to highest compatible versions
-[NOTE] pass `--verbose` to see 1 unchanged dependency behind latest
+[NOTE] downstream release v1.2.4-0.acme.2 available for foo v1.2.4-0.acme.1
+[HELP] run `cargo update -p foo@1.2.4-0.acme.1 --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
             .run();
@@ -928,6 +939,8 @@ fn report_downstream_release_when_syncing_a_changed_manifest() {
         .with_stderr_data(str![[r#"
 ...
 [ADDING] bar v1.0.0
+[NOTE] downstream release v1.0.1-0.acme.1 available for bar v1.0.0
+[HELP] run `cargo update -p bar@1.0.0 --overlay-only -Zoverlay-convention` to apply downstream releases
 ...
 "#]])
         .run();
@@ -946,6 +959,9 @@ fn one_update_hint_for_multiple_downstream_releases() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 2 packages to highest compatible versions
+[NOTE] downstream release v1.2.4-0.acme.1 available for bar v1.2.3
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
         .run();
@@ -1005,9 +1021,9 @@ fn update_hint_targets_the_version_with_a_downstream_release() {
     p.cargo("generate-lockfile -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stderr_data(str![[r#"
-[UPDATING] `dummy-registry` index
-[LOCKING] 2 packages to highest compatible versions
-[ADDING] foo v1.2.3 (available: v2.0.0)
+...
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
         .run();
@@ -1045,7 +1061,8 @@ fn update_hint_disambiguates_identical_versions_from_different_registries() {
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stderr_data(str![[r#"
 ...
-[LOCKING] 2 packages to highest compatible versions
+[NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
+[HELP] run `cargo update -p registry+https://github.com/rust-lang/crates.io-index#foo@1.2.3 --overlay-only -Zoverlay-convention` to apply downstream releases
 
 "#]])
         .run();

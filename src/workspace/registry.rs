@@ -19,6 +19,7 @@ use itertools::Itertools;
 use tracing::{debug, trace};
 use url::Url;
 
+use crate::context::OverlayMode;
 use crate::sources::IndexSummary;
 use crate::sources::config::SourceConfigMap;
 use crate::sources::source::QueryKind;
@@ -602,6 +603,48 @@ impl<'gctx> PackageRegistry<'gctx> {
             debug!("skipping update due to locked registry");
         }
         Ok(())
+    }
+
+    /// Collect downstream releases from the alternatives already
+    /// queried for the lockfile report.
+    pub(crate) fn available_overlays(
+        &self,
+        id: PackageId,
+        alternatives: &mut Vec<IndexSummary>,
+    ) -> Option<(PackageId, Vec<PackageId>)> {
+        if !self.gctx.cli_unstable().overlay_convention
+            || matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_))
+        {
+            return None;
+        }
+
+        let is_update = |entry: &IndexSummary| {
+            let candidate = entry.package_id();
+            matches!(entry, IndexSummary::Candidate(_))
+                && candidate.source_id() == id.source_id()
+                && candidate.version() != id.version()
+                && is_overlay_update(candidate.version(), id.version())
+        };
+        // Only look up the source policy when there is an overlay to report.
+        if !alternatives.iter().any(is_update) {
+            return None;
+        }
+        let sources = self.sources.borrow();
+        let source = sources.get(id.source_id())?;
+        let mode = self
+            .source_config
+            .overlay_mode(source.replaced_source_id())
+            .ok()?;
+        if mode != OverlayMode::Manual {
+            return None;
+        }
+
+        // Report overlays separately so they don't also count as "behind latest".
+        let candidates = alternatives
+            .extract_if(.., |entry| is_update(entry))
+            .map(|entry| entry.package_id())
+            .collect();
+        Some((id, candidates))
     }
 
     /// Query for locked versions and newer overlays of their upstream bases.

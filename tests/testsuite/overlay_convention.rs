@@ -172,7 +172,7 @@ fn local_registry_selects_composed_revision() {
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.3
+└── foo v1.2.4-0.debian.10.ubuntu.1
 
 "#]])
         .run();
@@ -181,7 +181,7 @@ consumer v0.0.0 ([ROOT]/foo)
         str![[r#"
 ...
 name = "foo"
-version = "1.2.3"
+version = "1.2.4-0.debian.10.ubuntu.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 ...
 "#]],
@@ -216,7 +216,7 @@ consumer v0.0.0 ([ROOT]/foo)
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.3
+└── foo v1.2.4-0.debian
 
 "#]])
         .run();
@@ -228,7 +228,7 @@ consumer v0.0.0 ([ROOT]/foo)
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.3
+└── foo v1.2.4-0.debian
 
 "#]])
         .run();
@@ -270,7 +270,7 @@ consumer v0.0.0 ([ROOT]/foo)
 └── foo v1.2.3
     ├── exact v1.2.3
     ├── exclusive v1.2.3
-    ├── inclusive v1.2.3
+    ├── inclusive v1.2.4-0.debian.1
     └── zero v0.0.3
 
 "#]])
@@ -300,7 +300,7 @@ fn opt_in_is_local_to_one_registry() {
         str![[r#"
 ...
 name = "bar"
-version = "1.2.3"
+version = "1.2.4-0.acme.1"
 ...
 name = "foo"
 version = "1.2.3"

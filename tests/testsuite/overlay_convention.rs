@@ -114,6 +114,10 @@ fn directory_with_only_a_prerelease() {
         "#,
     );
     p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
+    );
+    p.change_file(
         "vendor/foo/Cargo.toml",
         &basic_manifest("foo", "1.2.4-0.debian.1"),
     );
@@ -142,7 +146,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     p.cargo("tree --offline")
         .with_status(101)
         .with_stderr_data(str![[r#"
-[ERROR] failed to select a version for the requirement `foo = "^1.2.3"`
+[ERROR] failed to select a version for the requirement `foo = "=1.2.3"`
 candidate versions found which didn't match: 1.2.4-0.debian.1
 location searched: directory source `[ROOT]/foo/vendor` (which is replacing registry `crates-io`)
 required by package `consumer v0.0.0 ([ROOT]/foo)`
@@ -357,10 +361,10 @@ consumer v0.0.0 ([ROOT]/foo)
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
 └── foo v1.2.3
-    ├── exact v1.2.3
-    ├── exclusive v1.2.3
-    ├── inclusive v1.2.3
-    └── zero v0.0.3
+    ├── exact v1.2.4-0.debian.1
+    ├── exclusive v1.2.4-0.debian.1
+    ├── inclusive v1.2.4-0.debian.1
+    └── zero v0.0.4-0.debian.1
 
 "#]])
         .run();
@@ -428,7 +432,7 @@ fn exact_pin_and_precise_rollback() {
         &p.read_file("Cargo.toml").replace("1.2.3", "=1.2.3"),
     );
     let original = Package::new("foo", "1.2.3").publish();
-    Package::new("foo", "1.2.4-0.acme.1").publish();
+    let overlay = Package::new("foo", "1.2.4-0.acme.1").publish();
     p.cargo("check -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .run();
@@ -437,14 +441,19 @@ fn exact_pin_and_precise_rollback() {
         format!(
             r#"...
 name = "foo"
-version = "1.2.3"
+version = "1.2.4-0.acme.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "{original}"
+checksum = "{overlay}"
 "#
         ),
     );
     p.cargo("update -p foo --precise 1.2.3 -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[DOWNGRADING] foo v1.2.4-0.acme.1 -> v1.2.3
+
+"#]])
         .run();
     p.assert_file(
         "Cargo.lock",
@@ -472,6 +481,12 @@ fn strict_lower_bound() {
     Package::new("foo", "1.2.4-0.acme.1").publish();
     p.cargo("check -Zoverlay-convention")
         .masquerade_as_nightly_cargo(&["overlay-convention"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[ERROR] failed to select a version for the requirement `foo = ">1.2.3"`
+...
+"#]])
         .run();
 }
 
@@ -517,7 +532,7 @@ fn exact_pin_with_path_patch() {
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.3
+└── foo v1.2.4-0.acme.1 ([ROOT]/foo/fork)
 
 "#]])
         .run();

@@ -246,6 +246,57 @@ fn update_without_overlay_flag_returns_to_upstream() {
     }
 }
 
+fn manual() -> Project {
+    let p = setup();
+    let config = p.read_file(".cargo/config.toml");
+    p.change_file(
+        ".cargo/config.toml",
+        &config.replace(
+            "[source.crates-io]",
+            "[source.crates-io]\noverlay = 'manual'",
+        ),
+    );
+    p
+}
+
+#[cargo_test]
+fn manual_mode_skips_new_overlays() {
+    let p = manual();
+    Package::new("foo", "1.2.3").publish();
+    let first = Package::new("foo", "1.2.4-0.fix.1")
+        .alternative(true)
+        .publish();
+    run(&p, "check");
+    assert_overlay(&p, "1.2.4-0.fix.1", &first);
+    run(&p, "update");
+    assert_overlay(&p, "1.2.4-0.fix.1", &first);
+}
+
+#[cargo_test]
+fn manual_update_keeps_locked_overlay_until_newer_upstream_release() {
+    let p = manual();
+    Package::new("foo", "1.2.3").publish();
+    let first = Package::new("foo", "1.2.4-0.fix.1")
+        .alternative(true)
+        .publish();
+    p.cargo("check -Zoverlay-registry --config")
+        .arg("source.crates-io.overlay='auto'")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .run();
+    assert_overlay(&p, "1.2.4-0.fix.1", &first);
+    let second = Package::new("foo", "1.2.4-0.fix.2")
+        .alternative(true)
+        .publish();
+    run(&p, "check --locked");
+    run(&p, "update -p foo");
+    assert_overlay(&p, "1.2.4-0.fix.2", &second);
+    run(&p, "update");
+    assert_overlay(&p, "1.2.4-0.fix.2", &second);
+    let upstream = Package::new("foo", "1.2.4").publish();
+    run(&p, "update");
+    assert_upstream(&p, "1.2.4", &upstream);
+}
+
 #[cargo_test]
 fn locked_provider_survives_a_later_collision_in_the_primary() {
     let p = setup();

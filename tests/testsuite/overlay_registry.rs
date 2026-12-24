@@ -36,6 +36,21 @@ fn setup() -> Project {
         .build()
 }
 
+#[track_caller]
+fn assert_upstream(p: &Project, version: &str, checksum: &str) {
+    p.assert_file(
+        "Cargo.lock",
+        format!(
+            r#"...
+name = "foo"
+version = "{version}"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{checksum}"
+"#
+        ),
+    );
+}
+
 #[cargo_test]
 fn sparse_overlay_index_is_rejected() {
     let p = setup();
@@ -87,6 +102,32 @@ fn overlay_with_is_ignored_without_the_flag() {
 consumer v0.0.0 ([ROOT]/foo)
 └── foo v1.2.3
 
+"#]])
+        .run();
+}
+
+fn run(p: &Project, command: &str) {
+    p.cargo(&format!("{command} -Zoverlay-registry"))
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .run();
+}
+
+#[cargo_test]
+fn precise_primary_prerelease_without_an_overlay_registry() {
+    let p = setup();
+    p.change_file(".cargo/config.toml", "");
+    let base = Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-beta.1").publish();
+    run(&p, "generate-lockfile");
+    assert_upstream(&p, "1.2.3", &base);
+    p.cargo("update -p foo --precise 1.2.4-beta.1 -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[UPDATING] `dummy-registry` index
+[ERROR] failed to select a version for the requirement `foo = "^1.2.3"`
+candidate versions found which didn't match: 1.2.4-beta.1
+...
 "#]])
         .run();
 }

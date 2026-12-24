@@ -280,6 +280,44 @@ fn manual_mode_skips_new_overlays() {
 }
 
 #[cargo_test]
+fn targeted_and_graph_wide_updates_in_manual_mode() {
+    let p = manual();
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml") + "\nbar = { version = '1', registry = 'alternative' }\n"),
+    );
+    Package::new("foo", "1.2.3").publish();
+    Package::new("bar", "1.0.0").alternative(true).publish();
+    run(&p, "generate-lockfile");
+
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+    let newer = Package::new("foo", "1.2.4").publish();
+    Package::new("foo", "1.2.5-0.acme.1")
+        .alternative(true)
+        .publish();
+    Package::new("bar", "1.1.0").alternative(true).publish();
+    run(&p, "update -p foo");
+    assert_upstream(&p, "1.2.4", &newer);
+
+    Package::new("foo", "1.2.4-0.acme.2")
+        .alternative(true)
+        .publish();
+    run(&p, "update");
+    assert_upstream(&p, "1.2.4", &newer);
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "bar"
+version = "1.1.0"
+...
+"#]],
+    );
+}
+
+#[cargo_test]
 fn manual_update_keeps_locked_overlay_until_newer_upstream_release() {
     let p = manual();
     Package::new("foo", "1.2.3").publish();

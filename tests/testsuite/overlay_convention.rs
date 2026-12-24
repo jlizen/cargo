@@ -389,6 +389,7 @@ fn opt_in_is_local_to_one_registry() {
         .masquerade_as_nightly_cargo(&["overlay-convention"])
         .with_stderr_data(str![[r#"
 ...
+[ADDING] bar v1.2.4-0.acme.1 (registry `alternative`) (downstream release)
 [NOTE] downstream release v1.2.4-0.acme.1 available for foo v1.2.3
 [HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention` to apply downstream releases
 
@@ -860,7 +861,7 @@ fn report_newer_overlay_on_manual_update() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
-[UPDATING] foo v1.2.4-0.acme.1 -> v1.2.4-0.acme.2
+[UPDATING] foo v1.2.4-0.acme.1 -> v1.2.4-0.acme.2 (downstream release)
 
 "#]])
         .run();
@@ -989,6 +990,7 @@ fn report_automatic_downstream_release_on_fresh_resolution() {
         .with_stderr_data(str![[r#"
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
+[ADDING] foo v1.2.4-0.acme.1 (downstream release)
 
 "#]])
         .run();

@@ -28,7 +28,7 @@ use crate::sources::source::SourceMap;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
 use crate::util::{CanonicalUrl, GlobalContext};
-use crate::util::{OptVersionReq, VersionReqMatchMode, is_overlay_update};
+use crate::util::{OptVersionReq, VersionReqMatchMode, is_overlay, is_overlay_update};
 use crate::workspace::{Dependency, PackageId, PackageSet, Patch, SourceId, Summary};
 
 /// An abstraction provides a set of methods for querying source information
@@ -603,6 +603,27 @@ impl<'gctx> PackageRegistry<'gctx> {
             debug!("skipping update due to locked registry");
         }
         Ok(())
+    }
+
+    /// Identify releases selected automatically or by `--overlay-only`.
+    pub(crate) fn selected_overlay(&self, id: PackageId) -> bool {
+        if !self.gctx.cli_unstable().overlay_convention
+            || !is_overlay(id.version())
+            || !id.source_id().is_registry()
+        {
+            return false;
+        }
+        if matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_)) {
+            return true;
+        }
+        let sources = self.sources.borrow();
+        let Some(source) = sources.get(id.source_id()) else {
+            return false;
+        };
+        matches!(
+            self.source_config.overlay_mode(source.replaced_source_id()),
+            Ok(OverlayMode::Auto)
+        )
     }
 
     /// Collect downstream releases from the alternatives already

@@ -52,8 +52,8 @@ pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
 }
 
 pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoResult<()> {
-    if opts.overlay_only && !opts.gctx.cli_unstable().overlay_convention {
-        anyhow::bail!("`--overlay-only` requires `-Zoverlay-convention`")
+    if opts.overlay_only && !opts.gctx.cli_unstable().overlays_enabled() {
+        anyhow::bail!("`--overlay-only` requires `-Zoverlay-convention` or `-Zoverlay-tag`")
     }
     if opts.recursive && opts.precise.is_some() {
         anyhow::bail!("cannot specify both recursive and precise simultaneously")
@@ -167,7 +167,7 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
             &previous_resolve,
             opts.recursive,
         )?;
-    } else if opts.gctx.cli_unstable().overlay_convention {
+    } else if opts.gctx.cli_unstable().overlays_enabled() {
         // Updating a parent also unlocks its dependencies. Keep their overlays
         // eligible unless the user requested a specific version of that package.
         registry.retain_overlays(previous_resolve.iter().filter(|id| {
@@ -556,8 +556,17 @@ fn report_overlays(
             )
         })
         .collect();
+    let unstable = ws.gctx().cli_unstable();
+    let mut command = format!("cargo update{target} --overlay-only");
+    // Keep all enabled overlay flags since different sources may need different flags.
+    if unstable.overlay_convention {
+        command.push_str(" -Zoverlay-convention");
+    }
+    if unstable.overlay_tag {
+        command.push_str(" -Zoverlay-tag");
+    }
     report.push(Group::with_title(Level::HELP.secondary_title(format!(
-        "run `cargo update{target} --overlay-only -Zoverlay-convention` to apply downstream releases"
+        "run `{command}` to apply downstream releases"
     ))));
     ws.gctx().shell().print_report(&report, false)
 }

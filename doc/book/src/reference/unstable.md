@@ -75,7 +75,7 @@ Each new feature described below should explain how to use it.
     * [direct-minimal-versions](#direct-minimal-versions) — Forces the resolver to use the lowest compatible version instead of the highest.
     * [public-dependency](#public-dependency) --- Allows dependencies to be classified as either public or private.
     * [msrv-policy](#msrv-policy) --- MSRV-aware resolver and version selection
-    * [overlay-convention](#overlay-convention) --- Select overlays by prerelease prefix.
+    * [Overlays](#overlays) --- Select downstream releases.
     * [prerelease](#prerelease) --- Allows pre-release versions to be selected with `update --precise`
     * [sbom](#sbom) --- Generates SBOM pre-cursor files for compiled artifacts
     * [feature-unification](#feature-unification) --- Enable new feature unification modes in workspaces
@@ -462,7 +462,52 @@ and may either downgrade `my-dependency` back to `0.1.1` or fail with a resoluti
 
 The same pre-release matching also applies when matching `[patch]` entries against dependency requirements.
 
-## overlay-convention
+## Overlays
+
+An overlay is a downstream release of a crate. It uses the next patch
+number and `-0.` followed by a label of ASCII letters. Further dotted
+identifiers follow SemVer prerelease rules. All overlay flags enable
+[`-Zprerelease`](#prerelease).
+
+### Matching version requirements {#overlay-exact-version-requirements}
+
+Both `foo = "1.2.3"` and `foo = "=1.2.3"` accept `1.2.3` and eligible
+overlays such as `1.2.4-0.acme.1`. Pin that revision with
+`foo = "=1.2.4-0.acme.1"`.
+
+### Resolution and updates {#updating-with-overlays}
+
+The `overlay` setting controls when Cargo adopts downstream releases.
+
+- `overlay = "auto"` lets Cargo select eligible overlays when resolving
+  dependencies or running `cargo update`.
+- `overlay = "manual"` makes Cargo suggest overlays. An ordinary update
+  can keep a matching locked overlay or select a newer upstream release,
+  but won't adopt a new overlay automatically.
+
+**For both modes**
+
+- `cargo update --overlay-only` applies overlays to versions in `Cargo.lock`.
+  Add `-p foo` to target one crate or `-p foo --recursive` to include its
+  dependencies. Cargo can add or upgrade dependencies as needed.
+- `cargo update -p foo --precise 1.2.3` switches `foo` from
+  `1.2.4-0.acme.1` back to the upstream release `1.2.3`.
+
+### Tag-based overlays
+
+When a source carries both upstream and downstream releases, Cargo can
+match any overlay label or a specific tag.
+
+| Version | Any label | `overlay-tag = "acme"` |
+| --- | --- | --- |
+| `1.2.4-0.acme.1` | Yes | Yes |
+| `1.2.4-0.mypatch.1` | Yes | No |
+| `1.2.4-alpha.1` | No | No |
+
+#### overlay-convention
+
+Use this flag with a source that reserves the overlay naming convention.
+The example overrides the [`manual` default](#updating-with-overlays).
 
 ```toml
 # .cargo/config.toml
@@ -474,30 +519,28 @@ directory = "vendor"
 overlay = "auto"
 ```
 
-`-Zoverlay-convention` enables [prerelease matching](#prerelease). With `overlay = "auto"`,
-Cargo considers overlays from that source or named registry. An overlay uses
-the next patch number and `-0.` followed by a label of ASCII letters.
-Additional dotted identifiers follow SemVer prerelease rules.
+#### overlay-tag
 
-Suppose `vendor` contains `foo` version `1.2.3` and its overlay
-`1.2.4-0.acme.1`. With `foo = "1.2.3"` and no lockfile,
-Cargo selects the overlay.
+A local tag defaults to [`auto`](#updating-with-overlays).
 
-### Exact version requirements {#overlay-exact-version-requirements}
+```toml
+# .cargo/config.toml
+[registries.example]
+index = "sparse+https://registry.example/"
+overlay-tag = "acme"
+```
 
-`foo = "=1.2.3"` accepts both `1.2.3` and eligible overlays for that version.
-Use `foo = "=1.2.4-0.acme.1"` to require that specific revision.
+### Precedence when combining overlay flags {#selection-precedence}
 
-### Updating with overlays
+For each source, Cargo uses the first applicable row.
 
-In the default `"manual"` mode, `cargo update -Zoverlay-convention` keeps the locked
-overlay eligible and can select a newer stable release. It won't automatically
-adopt a later overlay revision.
+| Flag | Eligible overlays |
+| --- | --- |
+| [`-Zoverlay-tag`](#overlay-tag) | Releases matching the local `overlay-tag` |
+| [`-Zoverlay-convention`](#overlay-convention) | Any overlay label |
 
-In either mode, `cargo update -Zoverlay-convention --overlay-only` applies overlays to
-versions in an existing `Cargo.lock`. Cargo can add or upgrade dependencies
-when an overlay requires it. Use `-p foo` to select overlays for `foo` alone,
-or `-p foo --recursive` to include its dependencies.
+Without a tag, updates require [`-Zoverlay-convention`](#overlay-convention)
+to consider overlays.
 
 ## sbom
 * Tracking Issue: [#13709](https://github.com/rust-lang/cargo/pull/13709)

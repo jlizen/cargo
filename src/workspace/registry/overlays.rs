@@ -136,6 +136,7 @@ enum OverlayEligibility {
 }
 
 async fn check_overlay(
+    registry: &PackageRegistry<'_>,
     primary: &dyn Source,
     dep: &Dependency,
     entry: &IndexSummary,
@@ -158,17 +159,74 @@ async fn check_overlay(
 
     // The original query may have excluded this version as a prerelease.
     exact.set_version_req(OptVersionReq::exact(id.version()));
-    let collisions = primary
-        .query_vec(&exact, QueryKind::RejectedVersions)
-        .await?;
-    if collisions.is_empty() {
-        Ok(OverlayEligibility::Eligible)
-    } else {
-        Ok(OverlayEligibility::Collision)
+    if is_published(primary, &exact).await? {
+        return Ok(OverlayEligibility::Collision);
     }
+    let Some(forks) = registry
+        .collect_pinned_forks(dep.source_id(), entry)
+        .await?
+    else {
+        return Ok(OverlayEligibility::Ineligible);
+    };
+    for mut fork in forks {
+        fork.set_source_id(dep.source_id());
+        if is_published(primary, &fork).await? {
+            return Ok(OverlayEligibility::Ineligible);
+        }
+    }
+    Ok(OverlayEligibility::Eligible)
+}
+
+async fn is_published(source: &dyn Source, exact: &Dependency) -> CargoResult<bool> {
+    let entries = source.query_vec(exact, QueryKind::RejectedVersions).await?;
+    Ok(!entries.is_empty())
 }
 
 impl PackageRegistry<'_> {
+    /// Follow exact fork pins until a dependency returns to the primary registry.
+    /// Return `None` if a release refers to a third registry or an invalid fork.
+    async fn collect_pinned_forks(
+        &self,
+        primary: SourceId,
+        entry: &IndexSummary,
+    ) -> CargoResult<Option<HashSet<Dependency>>> {
+        // Check pins before feature selection to keep this out of the resolver.
+        // An unused optional dependency can therefore disqualify an overlay.
+        let mut forks = HashSet::default();
+        let mut pending = vec![entry.clone()];
+        while let Some(entry) = pending.pop() {
+            let IndexSummary::Candidate(summary) = entry else {
+                continue;
+            };
+            for dep in summary.dependencies() {
+                if !dep.is_transitive() || dep.source_id() == primary {
+                    continue;
+                }
+                if dep.source_id() != summary.source_id() || !dep.version_req().is_overlay_pin() {
+                    return Ok(None);
+                }
+                if forks.insert(dep.clone()) {
+                    pending.extend(self.query_overlay_registry(dep, QueryKind::Exact).await?);
+                }
+            }
+        }
+        Ok(Some(forks))
+    }
+
+    pub(super) async fn check_locked_overlay(
+        &self,
+        primary: SourceId,
+        entry: &IndexSummary,
+    ) -> CargoResult<()> {
+        // Later upstream collisions do not invalidate a locked overlay or its forks.
+        anyhow::ensure!(
+            self.collect_pinned_forks(primary, entry).await?.is_some(),
+            "locked overlay `{}` must use upstream dependencies or pin forks to exact downstream versions",
+            entry.package_id()
+        );
+        Ok(())
+    }
+
     /// Resolve the packaged lockfile without the publisher's overlay registry.
     pub(crate) fn disable_overlay_registry(&mut self) {
         self.source_config.disable_overlay_registry();
@@ -367,7 +425,7 @@ impl PackageRegistry<'_> {
         }
 
         for entry in overlays {
-            match check_overlay(primary, dep, &entry).await? {
+            match check_overlay(self, primary, dep, &entry).await? {
                 OverlayEligibility::Eligible => return Ok(entry),
                 OverlayEligibility::Ineligible => continue,
                 OverlayEligibility::Collision => {
@@ -464,7 +522,7 @@ impl PackageRegistry<'_> {
         entries.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.package_id().version()));
         for entry in entries {
             if let OverlayEligibility::Eligible =
-                check_overlay(&*source, &dep, &entry).await.ok()?
+                check_overlay(self, &*source, &dep, &entry).await.ok()?
             {
                 return Some(entry.package_id().version());
             }
@@ -505,13 +563,12 @@ impl PackageRegistry<'_> {
                 if !is_overlay_update(id.version(), locked.version()) {
                     continue;
                 }
-                // Keep a locked overlay even if upstream later published the same version.
-                if id != locked
-                    && !matches!(
-                        check_overlay(primary, dep, &entry).await?,
-                        OverlayEligibility::Eligible
-                    )
-                {
+                if id == locked {
+                    self.check_locked_overlay(dep.source_id(), &entry).await?;
+                } else if !matches!(
+                    check_overlay(self, primary, dep, &entry).await?,
+                    OverlayEligibility::Eligible
+                ) {
                     continue;
                 }
                 // A locked base and its overlay can yield the same candidate.
@@ -579,7 +636,7 @@ impl PackageRegistry<'_> {
             if restrict_to.is_some_and(|ids| !ids.contains(&entry.package_id())) {
                 continue;
             }
-            if let OverlayEligibility::Eligible = check_overlay(primary, dep, &entry).await? {
+            if let OverlayEligibility::Eligible = check_overlay(self, primary, dep, &entry).await? {
                 f(entry);
             }
         }

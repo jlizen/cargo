@@ -909,13 +909,13 @@ fn overlay_redirects_a_dependency_to_a_fork() {
     let p = setup();
     Package::new("bar", "1.0.0").publish();
     Package::new("foo", "1.2.3").dep("bar", "1").publish();
-    Package::new("bar-fork", "1.0.0")
+    Package::new("bar-fork", "1.0.1-0.acme.1")
         .alternative(true)
         .file("src/lib.rs", "pub struct Fork;")
         .publish();
     Package::new("foo", "1.2.4-0.acme.1")
         .alternative(true)
-        .registry_dep("bar-fork", "1")
+        .registry_dep("bar-fork", "=1.0.1-0.acme.1")
         .file(
             "src/lib.rs",
             "extern crate bar_fork as bar; pub use bar::Fork;",
@@ -923,12 +923,13 @@ fn overlay_redirects_a_dependency_to_a_fork() {
         .publish();
 
     run(&p, "check");
+    run(&p, "check --locked");
     p.assert_file(
         "Cargo.lock",
         str![[r#"
 ...
 name = "bar-fork"
-version = "1.0.0"
+version = "1.0.1-0.acme.1"
 source = "registry+[ROOTURL]/alternative-registry"
 checksum = "[..]"
 ...
@@ -946,7 +947,7 @@ dependencies = [
 }
 
 #[cargo_test]
-fn overlay_can_depend_on_a_third_registry() {
+fn overlay_cannot_depend_on_a_third_registry() {
     let p = setup();
     Package::new("foo", "1.2.3").publish();
     // Snapshot the primary before publishing bar-fork to the test crates.io index.
@@ -986,28 +987,18 @@ fn overlay_can_depend_on_a_third_registry() {
         "Cargo.lock",
         str![[r#"
 ...
-name = "bar-fork"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "[..]"
-...
 name = "foo"
-version = "1.2.4-0.acme.1"
-source = "registry+[ROOTURL]/alternative-registry"
-overlay-of = "registry+[ROOTURL]/foo/primary"
-checksum = "[..]"
-dependencies = [
- "bar-fork",
-]
-
+version = "1.2.3"
+source = "registry+[ROOTURL]/foo/primary"
+...
 "#]],
     );
 }
 
 #[cargo_test]
-fn a_fork_range_can_select_a_stable_release() {
+fn fork_requires_an_exact_downstream_pin() {
     let p = setup();
-    Package::new("foo", "1.2.3").publish();
+    let checksum = Package::new("foo", "1.2.3").publish();
     Package::new("bar", "1.0.1-0.acme.1")
         .alternative(true)
         .publish();
@@ -1018,15 +1009,77 @@ fn a_fork_range_can_select_a_stable_release() {
             .registry_dep("bar", req)
             .publish();
     }
+    run(&p, "check");
+    assert_upstream(&p, "1.2.3", &checksum);
+}
+
+#[cargo_test]
+fn locked_overlay_rejects_an_ordinary_fork() {
+    let p = setup();
+    let manifest = p.read_file("Cargo.toml");
+    Package::new("foo", "1.2.3").publish();
+    Package::new("bar", "1.0.0").alternative(true).publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .registry_dep("bar", "=1.0.0")
+        .publish();
+    // Recreate a lockfile from before forks required a downstream version.
+    p.change_file(
+        "Cargo.toml",
+        &manifest.replace(
+            "foo = \"1.2.3\"",
+            "foo = { version = '=1.2.4-0.acme.1', registry = 'alternative' }",
+        ),
+    );
+    p.cargo("check").run();
+    p.change_file("Cargo.toml", &manifest);
+    let lock = p.read_file("Cargo.lock").replace(
+        "name = \"foo\"",
+        "name = \"foo\"\noverlay-of = \"registry+https://github.com/rust-lang/crates.io-index\"",
+    );
+    p.change_file("Cargo.lock", &lock);
+    p.cargo("check --locked -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+[ERROR] failed to get `foo` as a dependency of package `consumer v0.0.0 ([ROOT]/foo)`
+
+Caused by:
+  locked overlay `foo v1.2.4-0.acme.1 (registry `security`)` must use upstream dependencies or pin forks to exact downstream versions
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn nested_fork_must_not_collide_with_upstream() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("leaf", "1.0.1-0.acme.2").publish();
+    for n in [1, 2] {
+        let version = format!("1.0.1-0.acme.{n}");
+        let pin = format!("={version}");
+        Package::new("leaf", &version).alternative(true).publish();
+        Package::new("bar", &version)
+            .alternative(true)
+            .registry_dep("leaf", &pin)
+            .publish();
+        Package::new("foo", &format!("1.2.4-0.acme.{n}"))
+            .alternative(true)
+            .registry_dep("bar", &pin)
+            .publish();
+    }
     p.cargo("tree -Zoverlay-registry")
         .masquerade_as_nightly_cargo(&["overlay-registry"])
         .with_stdout_data(str![[r#"
 consumer v0.0.0 ([ROOT]/foo)
-└── foo v1.2.4-0.acme.2 (registry `security`)
-    └── bar v1.0.1 (registry `security`)
+└── foo v1.2.4-0.acme.1 (registry `security`)
+    └── bar v1.0.1-0.acme.1 (registry `security`)
+        └── leaf v1.0.1-0.acme.1 (registry `security`)
 
 "#]])
         .run();
+    run(&p, "check --locked --offline");
 }
 
 #[cargo_test]

@@ -756,6 +756,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
         }
 
         let redirected = self.redirect_locked_overlay(dep)?;
+        let primary = dep.source_id();
         let dep = redirected.as_ref().unwrap_or(dep);
 
         // Ensure the requested source_id is loaded
@@ -812,6 +813,13 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                         .is_none()
                 {
                     return self.query_with_overlays(id, dep, &*source, callback).await;
+                }
+                if redirected.is_some() {
+                    for entry in source.query_vec(dep, kind).await? {
+                        self.check_locked_overlay(primary, &entry).await?;
+                        callback(entry);
+                    }
+                    return Ok(());
                 }
                 return query_with_context(&*source, dep, kind, callback).await;
             }

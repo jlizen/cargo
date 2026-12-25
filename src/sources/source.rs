@@ -4,9 +4,14 @@ use std::fmt;
 use std::rc::Rc;
 
 use cargo_util::collections::HashMap;
+use semver::Version;
 
 use crate::sources::IndexSummary;
-use crate::util::CargoResult;
+use crate::sources::registry::RegistryConfig;
+use crate::util::interning::InternedString;
+use crate::util::{
+    CargoResult, VersionReqMatchMode, has_overlay_label, is_overlay, overlay_suffix,
+};
 use crate::workspace::SourceId;
 use crate::workspace::{Dependency, Package, PackageId};
 
@@ -36,6 +41,11 @@ pub trait Source {
     /// Returns the replaced [`SourceId`] corresponding to this source.
     fn replaced_source_id(&self) -> SourceId {
         self.source_id()
+    }
+
+    /// Return the registry index configuration, if this source has one.
+    async fn registry_config(&self) -> CargoResult<Option<RegistryConfig>> {
+        Ok(None)
     }
 
     /// Returns whether or not this source will return [`IndexSummary`] items with
@@ -154,6 +164,47 @@ pub enum QueryKind {
     Normalized,
 }
 
+/// Which prerelease versions a source recognizes as overlays.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OverlaySelection {
+    /// Match any overlay label.
+    SharedPrefix,
+    /// Match whole identifiers after `0.`, e.g. `acme` in `0.acme.1`.
+    Tag(InternedString),
+}
+
+impl OverlaySelection {
+    pub(super) fn tag(tag: &str) -> CargoResult<Self> {
+        if !has_overlay_label(tag) || semver::Prerelease::new(tag).is_err() {
+            anyhow::bail!(
+                "expected a SemVer prerelease with a letters-only first identifier for `overlay-tag`, found `{tag}`"
+            );
+        }
+        Ok(Self::Tag(tag.into()))
+    }
+
+    pub(crate) fn matches(self, version: &Version) -> bool {
+        match self {
+            Self::SharedPrefix => is_overlay(version),
+            Self::Tag(tag) => overlay_suffix(version.patch, &version.pre)
+                .and_then(|release| release.strip_prefix(tag.as_str()))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.')),
+        }
+    }
+}
+
+/// Choose how to match a candidate under the source’s overlay settings.
+pub(super) fn overlay_version_req_mode(
+    version: &Version,
+    overlay_selection: Option<OverlaySelection>,
+) -> VersionReqMatchMode {
+    if overlay_selection.is_some_and(|selection| selection.matches(version)) {
+        VersionReqMatchMode::Overlay
+    } else {
+        VersionReqMatchMode::Default
+    }
+}
+
 /// A download status that represents if a [`Package`] has already been
 /// downloaded, or if not then a location to download.
 pub enum MaybePackage {
@@ -179,6 +230,10 @@ impl<'a, T: Source + ?Sized + 'a> Source for &'a mut T {
 
     fn replaced_source_id(&self) -> SourceId {
         (**self).replaced_source_id()
+    }
+
+    async fn registry_config(&self) -> CargoResult<Option<RegistryConfig>> {
+        (**self).registry_config().await
     }
 
     fn supports_checksums(&self) -> bool {

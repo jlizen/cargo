@@ -867,6 +867,8 @@ unstable_cli_options!(
     // All other unstable features.
     // Please keep this list lexicographically ordered.
     advanced_env: bool,
+    advertised_overlay_registry: bool = ("Use an overlay registry advertised by the primary registry"),
+    advertised_overlay_tag: bool = ("Select overlays by a registry-advertised tag"),
     any_build_script_metadata: bool = ("Allow any build script to specify env vars via cargo::metadata=key=value"),
     avoid_dev_deps: bool = ("Avoid installing dev-dependencies if possible"),
     binary_dep_depinfo: bool = ("Track changes to dependency artifacts"),
@@ -898,6 +900,9 @@ unstable_cli_options!(
     mtime_on_use: bool = ("Configure Cargo to update the mtime of used files"),
     next_lockfile_bump: bool,
     no_index_update: bool = ("Do not update the registry index even if the cache is outdated"),
+    overlay_convention: bool = ("Select overlays by the -0. naming convention"),
+    overlay_registry: bool = ("Resolve downstream releases from a separate overlay registry"),
+    overlay_tag: bool = ("Select overlays by a configured tag"),
     panic_abort_tests: bool = ("Enable support to run tests with -Cpanic=abort"),
     panic_immediate_abort: bool = ("Enable setting `panic = \"immediate-abort\"` in profiles"),
     prerelease: bool = ("Allow selecting pre-release versions with `update --precise`"),
@@ -1251,6 +1256,19 @@ fn parse_gitoxide(
 }
 
 impl CliUnstable {
+    pub(crate) fn overlays_enabled(&self) -> bool {
+        self.same_source_overlays() || self.overlay_registries_enabled()
+    }
+
+    pub(crate) fn overlay_registries_enabled(&self) -> bool {
+        self.overlay_registry || self.advertised_overlay_registry
+    }
+
+    /// Whether a release on the primary source can match against its upstream base.
+    pub(crate) fn same_source_overlays(&self) -> bool {
+        self.overlay_convention || self.overlay_tag || self.advertised_overlay_tag
+    }
+
     /// Parses `-Z` flags from the command line, and returns messages that warn
     /// if any flag has already been stabilized.
     pub fn parse(
@@ -1421,6 +1439,8 @@ impl CliUnstable {
             // Unstable features
             // Sorted alphabetically:
             "advanced-env" => self.advanced_env = parse_empty(k, v)?,
+            "advertised-overlay-registry" => self.advertised_overlay_registry = parse_empty(k, v)?,
+            "advertised-overlay-tag" => self.advertised_overlay_tag = parse_empty(k, v)?,
             "any-build-script-metadata" => self.any_build_script_metadata = parse_empty(k, v)?,
             "avoid-dev-deps" => self.avoid_dev_deps = parse_empty(k, v)?,
             "binary-dep-depinfo" => self.binary_dep_depinfo = parse_empty(k, v)?,
@@ -1460,6 +1480,9 @@ impl CliUnstable {
             // can also be set in .cargo/config or with and ENV
             "mtime-on-use" => self.mtime_on_use = parse_empty(k, v)?,
             "no-index-update" => self.no_index_update = parse_empty(k, v)?,
+            "overlay-convention" => self.overlay_convention = parse_empty(k, v)?,
+            "overlay-registry" => self.overlay_registry = parse_empty(k, v)?,
+            "overlay-tag" => self.overlay_tag = parse_empty(k, v)?,
             "panic-abort-tests" => self.panic_abort_tests = parse_empty(k, v)?,
             "prerelease" => self.prerelease = parse_empty(k, v)?,
             "public-dependency" => self.public_dependency = parse_empty(k, v)?,

@@ -1,4 +1,5 @@
 use crate::sources::IndexSummary;
+use crate::sources::registry::RegistryConfig;
 use crate::sources::source::MaybePackage;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
@@ -52,6 +53,10 @@ impl<'gctx> Source for ReplacedSource<'gctx> {
 
     fn replaced_source_id(&self) -> SourceId {
         self.replace_with
+    }
+
+    async fn registry_config(&self) -> CargoResult<Option<RegistryConfig>> {
+        self.inner.registry_config().await
     }
 
     fn supports_checksums(&self) -> bool {

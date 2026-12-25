@@ -315,6 +315,12 @@ pub struct SourceConfigDef {
     pub registry: OptValue<String>,
     /// A local registry source.
     pub local_registry: Option<ConfigRootRelativePath>,
+    /// Whether Cargo selects overlays automatically.
+    pub overlay: Option<OverlayMode>,
+    /// The tag that follows `0.` in eligible overlay versions.
+    pub overlay_tag: Option<String>,
+    /// Name of the registry that supplies overlays for this source.
+    pub overlay_with: Option<String>,
     /// A git source. Value is a URL.
     pub git: OptValue<String>,
     /// The git branch.
@@ -1078,6 +1084,18 @@ pub struct RegistryCredential {
     pub token: OptValue<Secret<String>>,
 }
 
+/// How Cargo selects overlays from a source.
+#[cfg_attr(feature = "unstable-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayMode {
+    /// Consider overlays during dependency resolution.
+    Auto,
+    /// Require an explicit request to adopt a new overlay.
+    #[default]
+    Manual,
+}
+
 /// `[registries.NAME]` tables.
 ///
 /// The values here should be kept in sync with `GlobalRegistryConfig`
@@ -1092,6 +1110,10 @@ pub struct RegistryConfig {
     pub credential_provider: Option<PathAndArgs>,
     /// Minimum publish age threshold for RFC 3923
     pub min_publish_age: Option<String>,
+    /// Whether Cargo selects overlays automatically.
+    pub overlay: Option<OverlayMode>,
+    /// The tag that follows `0.` in eligible overlay versions.
+    pub overlay_tag: Option<String>,
     #[serde(rename = "protocol")]
     _protocol: Option<String>,
 }
@@ -1126,6 +1148,8 @@ impl GlobalRegistryConfig {
             credential_provider: self.credential_provider,
             // `min-publish-age` is per-registry config only.
             min_publish_age: None,
+            overlay: None,
+            overlay_tag: None,
             _protocol: None,
         }
     }

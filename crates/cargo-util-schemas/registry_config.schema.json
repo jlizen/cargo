@@ -19,6 +19,20 @@
       "description": "Whether all operations require authentication. See [RFC 3139].\n\n[RFC 3139]: https://rust-lang.github.io/rfcs/3139-cargo-alternative-registry-auth.html",
       "type": "boolean",
       "default": false
+    },
+    "overlay-tag": {
+      "description": "The registry’s prerelease tag for downstream releases.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "overlay-with": {
+      "description": "Index URL of a separate overlay registry.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

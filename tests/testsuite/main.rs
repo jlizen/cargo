@@ -3,6 +3,7 @@
 #![allow(clippy::print_stdout)]
 
 mod advanced_env;
+mod advertised_overlay_registry;
 mod alt_registry;
 mod artifact_dep;
 mod artifact_dir;
@@ -146,6 +147,8 @@ mod new;
 mod offline;
 mod old_cargos;
 mod open_namespaces;
+mod overlay_convention;
+mod overlay_registry;
 mod owner;
 mod package;
 mod package_features;

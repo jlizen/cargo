@@ -31,6 +31,9 @@ pub use crate::context::{ConfigValue, GlobalContext, cargo_home};
 
 pub(crate) use self::counter::MetricsCounter;
 pub(crate) use self::io::LimitErrorReader;
+pub(crate) use self::semver_ext::{
+    has_overlay_label, is_overlay, is_overlay_update, overlay_suffix, upstream_version,
+};
 
 pub mod auth;
 pub mod cache_lock;

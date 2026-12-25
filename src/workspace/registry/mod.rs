@@ -9,6 +9,8 @@
 //! The former is just one kind of source,
 //! while the latter involves operations on the registry Web API.
 
+mod overlays;
+
 use std::cell::RefCell;
 
 use anyhow::Context as _;
@@ -19,6 +21,7 @@ use itertools::Itertools;
 use tracing::{debug, trace};
 use url::Url;
 
+use crate::resolver::Resolve;
 use crate::sources::IndexSummary;
 use crate::sources::config::SourceConfigMap;
 use crate::sources::source::QueryKind;
@@ -27,7 +30,7 @@ use crate::sources::source::SourceMap;
 use crate::util::VersionReqMatchMode;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
-use crate::util::{CanonicalUrl, GlobalContext};
+use crate::util::{CanonicalUrl, GlobalContext, upstream_version};
 use crate::workspace::{Dependency, PackageId, PackageSet, Patch, SourceId, Summary};
 
 /// An abstraction provides a set of methods for querying source information
@@ -109,6 +112,12 @@ pub struct PackageRegistry<'gctx> {
     /// This is constructed via [`PackageRegistry::register_lock`].
     /// See also [`LockedMap`].
     locked: LockedMap,
+    /// How to handle previous versions of dependencies unlocked for an update.
+    overlay_updates: overlays::OverlayUpdates,
+    /// Locked downstream releases and their upstream registries.
+    locked_overlays: overlays::LockedOverlays,
+    /// The locked package and its precise update across registries.
+    precise_overlay: Option<(PackageId, SourceId)>,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -202,6 +211,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             overrides: RefCell::new(Vec::new()),
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
+            overlay_updates: overlays::OverlayUpdates::Normal,
+            locked_overlays: HashMap::default(),
+            precise_overlay: None,
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -253,6 +265,26 @@ impl<'gctx> PackageRegistry<'gctx> {
         // regardless of which source is used and how it happens to behave this time
         self.gctx.debug_assert_shell_not_borrowed();
         Ok(())
+    }
+
+    /// Apply `--precise` to the registry named by the dependency.
+    pub(crate) fn prepare_precise_registry_update(
+        &mut self,
+        id: PackageId,
+        precise: &str,
+        previous: &Resolve,
+    ) -> CargoResult<SourceId> {
+        let (source, from) = match previous.overlays().get(&id) {
+            Some(&primary) => (primary, upstream_version(id.version())),
+            None => (id.source_id(), id.version().clone()),
+        };
+        let source = source.with_precise_registry_version(id.name(), from, precise)?;
+        if self.source_config.overlay_provider(source).is_some()
+            || self.source_config.should_discover_overlay(source)
+        {
+            return Ok(self.defer_precise_overlay(id, source));
+        }
+        Ok(source)
     }
 
     pub fn add_sources(&mut self, ids: impl IntoIterator<Item = SourceId>) -> CargoResult<()> {
@@ -504,10 +536,12 @@ impl<'gctx> PackageRegistry<'gctx> {
         assert!(!self.patches_locked);
 
         let mode = self.gctx.version_req_match_mode();
+        let patches = &self.patches_available;
+        let overlays = &self.locked_overlays;
         for summaries in self.patches.values_mut() {
             for summary in summaries {
                 debug!("locking patch {:?}", summary);
-                *summary = lock(&self.locked, &self.patches_available, summary.clone(), mode);
+                *summary = overlays::lock(&self.locked, patches, overlays, summary.clone(), mode);
             }
         }
         self.patches_locked = true;
@@ -596,7 +630,13 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn lock(&self, summary: Summary) -> Summary {
         assert!(self.patches_locked);
         let mode = self.gctx.version_req_match_mode();
-        lock(&self.locked, &self.patches_available, summary, mode)
+        overlays::lock(
+            &self.locked,
+            &self.patches_available,
+            &self.locked_overlays,
+            summary,
+            mode,
+        )
     }
 
     fn warn_bad_override(
@@ -712,6 +752,14 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             );
         }
 
+        let redirected = if self.locked_overlays.is_empty() || !dep.is_locked() {
+            None
+        } else {
+            self.redirect_locked_overlay(dep).await?
+        };
+        let primary = dep.source_id();
+        let dep = redirected.as_ref().unwrap_or(dep);
+
         // Ensure the requested source_id is loaded
         self.ensure_loaded(dep.source_id(), Kind::Normal)
             .with_context(|| {
@@ -720,25 +768,6 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                     dep.package_name()
                 )
             })?;
-
-        // Helper function to add context for query errors.
-        async fn query_with_context(
-            source: &dyn Source,
-            dep: &Dependency,
-            kind: QueryKind,
-            f: &mut dyn FnMut(IndexSummary),
-        ) -> CargoResult<()> {
-            source
-                .query(dep, kind, f)
-                .await
-                .with_context(|| format!("unable to update {}", source.source_id()))
-                .with_context(|| {
-                    format!(
-                        "failed to load source for dependency `{}`",
-                        dep.package_name()
-                    )
-                })
-        }
 
         let source = self.sources.borrow().get(dep.source_id()).cloned();
         match (override_summary, source) {
@@ -761,6 +790,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                 // then we skip this `summary`.
                 let locked = &self.locked;
                 let all_patches = &self.patches_available;
+                let overlays = &self.locked_overlays;
                 let mode = self.gctx.version_req_match_mode();
                 let callback = &mut |summary: IndexSummary| {
                     for patch in patches.iter() {
@@ -769,10 +799,27 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                             return;
                         }
                     }
-                    let summary =
-                        summary.map_summary(|summary| lock(locked, all_patches, summary, mode));
+                    let summary = summary.map_summary(|summary| {
+                        overlays::lock(locked, all_patches, overlays, summary, mode)
+                    });
                     f(summary)
                 };
+                if self.gctx.cli_unstable().overlays_enabled()
+                    && kind == QueryKind::Exact
+                    && !dep.is_locked()
+                {
+                    let has_patches = !patches.is_empty();
+                    return self
+                        .query_with_overlays(&*source, dep, has_patches, callback)
+                        .await;
+                }
+                if redirected.is_some() {
+                    for entry in source.query_vec(dep, kind).await? {
+                        self.check_locked_overlay(primary, &entry).await?;
+                        callback(entry);
+                    }
+                    return Ok(());
+                }
                 return query_with_context(&*source, dep, kind, callback).await;
             }
 
@@ -825,6 +872,25 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             None => false,
         }
     }
+}
+
+// Helper function to add context for query errors.
+async fn query_with_context(
+    source: &dyn Source,
+    dep: &Dependency,
+    kind: QueryKind,
+    f: &mut dyn FnMut(IndexSummary),
+) -> CargoResult<()> {
+    source
+        .query(dep, kind, f)
+        .await
+        .with_context(|| format!("unable to update {}", source.source_id()))
+        .with_context(|| {
+            format!(
+                "failed to load source for dependency `{}`",
+                dep.package_name()
+            )
+        })
 }
 
 /// See [`PackageRegistry::lock`].

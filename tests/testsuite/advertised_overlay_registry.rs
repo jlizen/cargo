@@ -652,3 +652,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 "#]],
     );
 }
+
+#[cargo_test]
+fn package_keeps_the_advertised_registry() {
+    let (_primary, p) = setup();
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml")
+            .replace("[package]", "[package]\nversion = '1.0.0'")
+            + "
+bar = '1'
+"),
+    );
+    // Lock a same-source overlay before opting into the advertised registry for foo.
+    Package::new("bar", "1.0.0").publish();
+    Package::new("bar", "1.0.1-0.local.1").publish();
+    p.cargo("generate-lockfile -Zoverlay-tag")
+        .masquerade_as_nightly_cargo(&["overlay-tag"])
+        .arg("--config")
+        .arg("registries.dummy-registry.overlay-tag='local'")
+        .run();
+    cargo(&p, "update -p foo -Zoverlay-tag").run();
+    assert_overlay(&p);
+    let lock = p.read_lockfile();
+
+    cargo(&p, "package -Zoverlay-tag").run();
+    let name = "consumer-1.0.0.crate";
+    let archive = std::fs::File::open(p.root().join("target/package").join(name)).unwrap();
+    cargo_test_support::publish::validate_crate_contents(
+        archive,
+        name,
+        &["Cargo.lock", "Cargo.toml", "Cargo.toml.orig", "src/lib.rs"],
+        [(
+            "Cargo.lock",
+            str![[r#"
+...
+name = "bar"
+version = "1.0.1-0.local.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+...
+name = "foo"
+version = "1.2.4-0.fix.1"
+source = "registry+https://security.invalid/index.git"
+overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
+...
+"#]],
+        )],
+    );
+    assert_eq!(p.read_lockfile(), lock);
+}

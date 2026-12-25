@@ -1630,6 +1630,24 @@
             }
           ]
         },
+        "overlay": {
+          "description": "Whether Cargo selects overlays automatically.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlayMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overlay-with": {
+          "description": "Name of the registry that supplies overlays for this source.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "git": {
           "description": "A git source. Value is a URL.",
           "anyOf": [
@@ -1675,6 +1693,21 @@
           ]
         }
       }
+    },
+    "OverlayMode": {
+      "description": "How Cargo selects overlays from a source.",
+      "oneOf": [
+        {
+          "description": "Consider overlays during dependency resolution.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Require an explicit request to adopt a new overlay.",
+          "type": "string",
+          "const": "manual"
+        }
+      ]
     },
     "TermConfig": {
       "description": "The `[term]` table.\n\nExample configuration:\n\n```toml\n[term]\nverbose = false\nquiet = false\ncolor = \"auto\"\nprogress.when = \"auto\"\n```",

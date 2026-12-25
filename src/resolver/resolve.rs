@@ -10,7 +10,9 @@ use crate::util::Graph;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
 use crate::workspace::dependency::DepKind;
-use crate::workspace::{Dependency, PackageId, PackageIdSpec, PackageIdSpecQuery, Summary, Target};
+use crate::workspace::{
+    Dependency, PackageId, PackageIdSpec, PackageIdSpecQuery, SourceId, Summary, Target,
+};
 
 /// Represents a fully-resolved package dependency graph. Each node in the graph
 /// is a package and edges represent dependencies between packages.
@@ -32,6 +34,8 @@ pub struct Resolve {
     /// validate the correct crate file is used. This is `None` for sources
     /// that do not use `.crate` files, like path or git dependencies.
     checksums: HashMap<PackageId, Option<String>>,
+    /// Upstream registries of packages selected from overlay registries.
+    overlays: HashMap<PackageId, SourceId>,
     /// "Unknown" metadata. This is a collection of extra, unrecognized data
     /// found in the `[metadata]` section of `Cargo.lock`, preserved for
     /// forwards compatibility.
@@ -185,6 +189,7 @@ impl Resolve {
             reverse_replacements,
             features,
             checksums,
+            overlays: HashMap::default(),
             metadata,
             unused_patches,
             public_dependencies,
@@ -403,6 +408,14 @@ unable to verify that `{0}` is the same as when the lockfile was generated
         self.checksums.insert(pkg_id, Some(checksum));
     }
 
+    pub(crate) fn overlays(&self) -> &HashMap<PackageId, SourceId> {
+        &self.overlays
+    }
+
+    pub(crate) fn set_overlays(&mut self, overlays: HashMap<PackageId, SourceId>) {
+        self.overlays = overlays;
+    }
+
     pub fn metadata(&self) -> &TomlLockfileMetadata {
         &self.metadata
     }
@@ -485,7 +498,7 @@ impl PartialEq for Resolve {
         compare! {
             // fields to compare
             graph replacements reverse_replacements features
-            checksums metadata unused_patches public_dependencies summaries
+            checksums overlays metadata unused_patches public_dependencies summaries
             |
             // fields to ignore
             version

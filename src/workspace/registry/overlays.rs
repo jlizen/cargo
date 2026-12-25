@@ -239,6 +239,17 @@ impl PackageRegistry<'_> {
         previous: &Resolve,
     ) -> CargoResult<()> {
         let overlays = previous.overlays();
+        let primary = |id: &PackageId| {
+            overlays
+                .get(id)
+                .copied()
+                .unwrap_or(id.source_id())
+                .without_precise()
+        };
+        if self.gctx.cli_unstable().advertised_overlay_registry {
+            let locked = targets.iter().filter(|id| previous.contains(id));
+            self.discover_overlay_registries(locked.map(primary))?;
+        }
         targets.retain(|id| {
             if !previous.contains(id) {
                 return false;
@@ -258,10 +269,38 @@ impl PackageRegistry<'_> {
             self.overlay_only.entry(id.name()).or_default().push(id);
         }
         // Refresh the original index to catch new collisions even when the parent is locked.
-        self.add_sources(targets.iter().map(|id| {
-            let primary = overlays.get(id).copied().unwrap_or(id.source_id());
-            primary.without_precise()
-        }))
+        self.add_sources(targets.iter().map(primary))
+    }
+
+    /// Discover the advertised overlay registry for each distinct source.
+    fn discover_overlay_registries(
+        &self,
+        sources: impl Iterator<Item = SourceId>,
+    ) -> CargoResult<()> {
+        for source in sources.collect::<HashSet<_>>() {
+            if self.source_config.should_discover_overlay(source) {
+                crate::util::block_on(self.read_overlay_advertisement(source))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_overlay_advertisement(&self, primary: SourceId) -> CargoResult<()> {
+        self.ensure_loaded(primary, Kind::Normal)?;
+        let source = self.sources.borrow().get(primary).unwrap().clone();
+        let url = source
+            .registry_config()
+            .await?
+            .and_then(|cfg| cfg.overlay_with);
+        self.source_config.record_advertised_overlay(&*source, url)
+    }
+
+    /// Use the same provider for candidate discovery and locked replay.
+    async fn resolve_overlay_provider(&self, primary: SourceId) -> CargoResult<Option<SourceId>> {
+        if self.source_config.should_discover_overlay(primary) {
+            self.read_overlay_advertisement(primary).await?;
+        }
+        Ok(self.source_config.overlay_provider(primary))
     }
 
     /// Defer `--precise` when the requested version could come from either registry.
@@ -289,22 +328,16 @@ impl PackageRegistry<'_> {
             return;
         };
         for (&id, &primary) in previous.overlays() {
-            if keep(&id) {
-                // Track all locked overlays without validating their providers yet.
-                // The manifest may have dropped this dependency since the lockfile was written.
-                self.locked_overlays
-                    .entry(id.name())
-                    .or_default()
-                    .push((id, primary));
-            } else if self.overlay_only.is_empty()
-                && self.source_config.overlay_mode == Some(OverlayMode::Manual)
-                && self.source_config.overlay_provider(primary) == Some(id.source_id())
-            {
-                self.retained_overlays
-                    .entry(id.name())
-                    .or_default()
-                    .push(id);
-            }
+            // Check the source pair at query time. The registry may still need
+            // discovery, or the manifest may have dropped this dependency.
+            let entries = if keep(&id) {
+                &mut self.locked_overlays
+            } else if self.overlay_only.is_empty() {
+                &mut self.retained_overlays
+            } else {
+                continue;
+            };
+            entries.entry(id.name()).or_default().push((id, primary));
         }
     }
 
@@ -341,20 +374,19 @@ impl PackageRegistry<'_> {
 
     /// If `dep` is locked to an overlay, return a copy pointing to its provider.
     /// Fail if the configured provider does not match the lockfile.
-    pub(super) fn redirect_locked_overlay(
+    pub(super) async fn redirect_locked_overlay(
         &self,
         dep: &Dependency,
     ) -> CargoResult<Option<Dependency>> {
-        if self.locked_overlays.is_empty() || !dep.is_locked() {
-            return Ok(None);
-        }
         let Some((id, primary)) = find_locked_overlay_for(&self.locked_overlays, dep) else {
             return Ok(None);
         };
+        // Let locked builds reuse the primary index's cached advertisement.
+        let primary = primary.with_locked_precise();
         anyhow::ensure!(
             is_overlay(id.version())
-                && self.source_config.overlay_provider(primary) == Some(id.source_id()),
-            "locked overlay `{id}` requires `-Zoverlay-registry` and a matching `overlay-with` for `{primary}`"
+                && self.resolve_overlay_provider(primary).await? == Some(id.source_id()),
+            "locked overlay `{id}` requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry` and a matching `overlay-with` for `{primary}`"
         );
         // Redirect only the query so the dependency retains its declared source for `overlay-of`.
         Ok(Some(dep.clone().map_source(primary, id.source_id())))
@@ -390,23 +422,27 @@ impl PackageRegistry<'_> {
 
     async fn query_precise_with_overlays(
         &self,
-        provider_id: SourceId,
+        provider_id: Option<SourceId>,
         dep: &Dependency,
         primary: &dyn Source,
         version: &semver::Version,
     ) -> CargoResult<IndexSummary> {
         let name = dep.package_name();
-        let mut query = Dependency::parse(name, None, provider_id)?;
+        let source = provider_id.unwrap_or(dep.source_id());
+        let mut query = Dependency::parse(name, None, source)?;
         let mut req = OptVersionReq::Any;
         req.precise_to(version);
         query.set_version_req(req);
 
         // Distinguish a missing overlay from an unusable one so we don't
         // silently select the same version from the primary registry.
-        let overlays = self
-            .query_overlay_registry(&query, QueryKind::RejectedVersions)
-            .await?;
-        if overlays.is_empty() {
+        let entries = if provider_id.is_some() {
+            self.query_overlay_registry(&query, QueryKind::RejectedVersions)
+                .await?
+        } else {
+            Vec::new()
+        };
+        if entries.is_empty() {
             // The precise query checks the requested version alone. A primary
             // prerelease must also satisfy the original manifest requirement.
             query.set_source_id(dep.source_id());
@@ -424,7 +460,7 @@ impl PackageRegistry<'_> {
             anyhow::bail!("no matching release for `{name}@{version}`");
         }
 
-        for entry in overlays {
+        for entry in entries {
             match check_overlay(self, primary, dep, &entry).await? {
                 OverlayEligibility::Eligible => return Ok(entry),
                 OverlayEligibility::Ineligible => continue,
@@ -433,7 +469,7 @@ impl PackageRegistry<'_> {
                     anyhow::bail!(
                         "`{name}@{version}` exists in both `{}` and `{}`",
                         dep.source_id().url(),
-                        provider_id.url()
+                        entry.package_id().source_id().url()
                     );
                 }
             }
@@ -441,9 +477,10 @@ impl PackageRegistry<'_> {
         anyhow::bail!("no eligible overlay for `{name}@{version}`")
     }
 
-    /// Only suggest releases when the user has opted out of automatic selection.
+    /// Suggest available downstream releases in manual mode.
     pub(crate) fn should_suggest_overlays(&self) -> bool {
-        self.source_config.overlay_mode == Some(OverlayMode::Manual) && self.overlay_only.is_empty()
+        self.source_config.overlay_mode() == Some(OverlayMode::Manual)
+            && self.overlay_only.is_empty()
     }
 
     /// Suggest the newest overlay allowed by every dependency on each package.
@@ -584,18 +621,22 @@ impl PackageRegistry<'_> {
     /// Query both registries for compatible releases and let the resolver select one.
     pub(super) async fn query_with_overlays(
         &self,
-        provider_id: SourceId,
         dep: &Dependency,
         primary: &dyn Source,
         f: &mut dyn FnMut(IndexSummary),
     ) -> CargoResult<()> {
+        let provider = self.resolve_overlay_provider(dep.source_id()).await?;
         if let Some(version) = self.precise_overlay_for(dep) {
             let entry = self
-                .query_precise_with_overlays(provider_id, dep, primary, version)
+                .query_precise_with_overlays(provider, dep, primary, version)
                 .await?;
             f(entry);
             return Ok(());
         }
+
+        let Some(provider_id) = provider else {
+            return query_with_context(primary, dep, QueryKind::Exact, f).await;
+        };
 
         if let Some(previous) = self.overlay_only.get(&dep.package_name()) {
             match self
@@ -612,7 +653,11 @@ impl PackageRegistry<'_> {
         query_with_context(primary, dep, QueryKind::Exact, f).await?;
         let name = dep.package_name();
         let pinned = dep.version_req().is_overlay_pin();
-        let restrict_to = match self.source_config.overlay_mode.unwrap_or(OverlayMode::Auto) {
+        let restrict_to = match self
+            .source_config
+            .overlay_mode()
+            .unwrap_or(OverlayMode::Auto)
+        {
             OverlayMode::Auto => None,
             OverlayMode::Manual if pinned => None,
             OverlayMode::Manual => {
@@ -633,7 +678,8 @@ impl PackageRegistry<'_> {
             .query_overlay_registry(&query, QueryKind::Exact)
             .await?;
         for entry in overlays {
-            if restrict_to.is_some_and(|ids| !ids.contains(&entry.package_id())) {
+            if restrict_to.is_some_and(|ids| !ids.contains(&(entry.package_id(), dep.source_id())))
+            {
                 continue;
             }
             if let OverlayEligibility::Eligible = check_overlay(self, primary, dep, &entry).await? {

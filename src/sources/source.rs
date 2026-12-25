@@ -6,6 +6,7 @@ use std::rc::Rc;
 use cargo_util::collections::HashMap;
 
 use crate::sources::IndexSummary;
+use crate::sources::registry::RegistryConfig;
 use crate::util::CargoResult;
 use crate::workspace::SourceId;
 use crate::workspace::{Dependency, Package, PackageId};
@@ -36,6 +37,11 @@ pub trait Source {
     /// Returns the replaced [`SourceId`] corresponding to this source.
     fn replaced_source_id(&self) -> SourceId {
         self.source_id()
+    }
+
+    /// Return the registry index configuration, if this source has one.
+    async fn registry_config(&self) -> CargoResult<Option<RegistryConfig>> {
+        Ok(None)
     }
 
     /// Returns whether or not this source will return [`IndexSummary`] items with
@@ -179,6 +185,10 @@ impl<'a, T: Source + ?Sized + 'a> Source for &'a mut T {
 
     fn replaced_source_id(&self) -> SourceId {
         (**self).replaced_source_id()
+    }
+
+    async fn registry_config(&self) -> CargoResult<Option<RegistryConfig>> {
+        (**self).registry_config().await
     }
 
     fn supports_checksums(&self) -> bool {

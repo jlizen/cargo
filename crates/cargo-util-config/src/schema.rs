@@ -1108,6 +1108,8 @@ pub struct RegistryConfig {
     pub credential_provider: Option<PathAndArgs>,
     /// Minimum publish age threshold for RFC 3923
     pub min_publish_age: Option<String>,
+    /// Whether Cargo selects overlays automatically.
+    pub overlay: Option<OverlayMode>,
     #[serde(rename = "protocol")]
     _protocol: Option<String>,
 }
@@ -1142,6 +1144,7 @@ impl GlobalRegistryConfig {
             credential_provider: self.credential_provider,
             // `min-publish-age` is per-registry config only.
             min_publish_age: None,
+            overlay: None,
             _protocol: None,
         }
     }

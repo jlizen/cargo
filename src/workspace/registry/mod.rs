@@ -117,7 +117,7 @@ pub struct PackageRegistry<'gctx> {
     locked_overlays: overlays::LockedOverlays,
     /// In manual mode, these revisions can compete with upstream releases
     /// during an update without admitting new overlays.
-    retained_overlays: HashMap<InternedString, Vec<PackageId>>,
+    retained_overlays: overlays::LockedOverlays,
     /// Locked packages targeted by `cargo update --overlay-only`.
     overlay_only: HashMap<InternedString, Vec<PackageId>>,
     /// The locked package and its precise update across registries.
@@ -284,7 +284,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             None => (id.source_id(), id.version().clone()),
         };
         let source = source.with_precise_registry_version(id.name(), from, precise)?;
-        if self.source_config.overlay_provider(source).is_some() {
+        if self.source_config.overlay_provider(source).is_some()
+            || self.source_config.should_discover_overlay(source)
+        {
             return Ok(self.defer_precise_overlay(id, source));
         }
         Ok(source)
@@ -755,7 +757,11 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             );
         }
 
-        let redirected = self.redirect_locked_overlay(dep)?;
+        let redirected = if self.locked_overlays.is_empty() || !dep.is_locked() {
+            None
+        } else {
+            self.redirect_locked_overlay(dep).await?
+        };
         let primary = dep.source_id();
         let dep = redirected.as_ref().unwrap_or(dep);
 
@@ -806,13 +812,13 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                 if kind == QueryKind::Exact
                     && !dep.is_locked()
                     && patches.is_empty()
-                    && let Some(id) = self.source_config.overlay_provider(dep.source_id())
+                    && self.gctx.cli_unstable().overlay_registries_enabled()
                     && source
                         .source_id()
                         .precise_registry_version(&dep.package_name())
                         .is_none()
                 {
-                    return self.query_with_overlays(id, dep, &*source, callback).await;
+                    return self.query_with_overlays(dep, &*source, callback).await;
                 }
                 if redirected.is_some() {
                     for entry in source.query_vec(dep, kind).await? {

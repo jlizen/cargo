@@ -513,7 +513,7 @@ fn overlay_only_requires_opt_in_and_a_lockfile() {
     p.cargo("update --overlay-only")
         .with_status(101)
         .with_stderr_data(str![[r#"
-[ERROR] `--overlay-only` requires `-Zoverlay-registry`
+[ERROR] `--overlay-only` requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry`
 
 "#]])
         .run();
@@ -1260,7 +1260,7 @@ fn denied(cmd: &mut Execs) {
     cmd.with_status(101)
         .with_stderr_data(str![[r#"
 ...
-[..]locked overlay [..] requires `-Zoverlay-registry` and a matching `overlay-with` [..]
+[..]locked overlay [..] requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry` and a matching `overlay-with` [..]
 ...
 "#]])
         .run();

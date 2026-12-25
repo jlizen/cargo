@@ -776,7 +776,7 @@ fn build_lock(
     let mut tmp_reg = tmp_ws.package_registry()?;
 
     // An installer may not have access to the publisher's overlay registry.
-    let exclude_overlays = gctx.cli_unstable().overlay_registry;
+    let exclude_overlays = gctx.cli_unstable().overlay_registries_enabled();
     if exclude_overlays {
         tmp_reg.disable_overlay_registry();
     }

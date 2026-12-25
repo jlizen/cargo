@@ -354,6 +354,12 @@ impl<'gctx> SourceConfigMap<'gctx> {
         self.configured_overlay.is_some() || self.advertised_overlay.get().is_some()
     }
 
+    pub(crate) fn disable_overlay_registry(&mut self) {
+        self.configured_overlay = None;
+        self.advertised_overlay.set(None);
+        self.allow_advertised_overlay = false;
+    }
+
     /// Follow `replace-with` to the final source name and ID without loading it.
     fn resolve_replacement<'a>(&'a self, orig_name: &'a str) -> CargoResult<(&'a str, SourceId)> {
         let mut name = orig_name;

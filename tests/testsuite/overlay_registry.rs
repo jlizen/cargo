@@ -207,6 +207,92 @@ fn run(p: &Project, command: &str) {
 }
 
 #[cargo_test]
+fn packaged_lockfile_excludes_external_overlays() {
+    let p = setup();
+    p.change_file(
+        "Cargo.toml",
+        &(p.read_file("Cargo.toml")
+            .replace("[package]", "[package]\nversion = '1.0.0'")
+            + "\nbar = '1'\n"),
+    );
+    let bar = Package::new("bar", "1.0.0").publish();
+    let upstream = Package::new("foo", "1.2.3").publish();
+    let overlay = Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .publish();
+
+    let check_archive = || {
+        let name = "consumer-1.0.0.crate";
+        let archive = std::fs::File::open(p.root().join("target/package").join(name)).unwrap();
+        cargo_test_support::publish::validate_crate_contents(
+            archive,
+            name,
+            &["Cargo.lock", "Cargo.toml", "Cargo.toml.orig", "src/lib.rs"],
+            [(
+                "Cargo.lock",
+                format!(
+                    r#"...
+name = "bar"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{bar}"
+...
+name = "foo"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "{upstream}"
+"#
+                ),
+            )],
+        );
+    };
+    run(&p, "package");
+    check_archive();
+
+    run(&p, "generate-lockfile");
+    assert_overlay(&p, "1.2.4-0.acme.1", &overlay);
+    let lock = p.read_lockfile();
+    Package::new("bar", "1.1.0").publish();
+    run(&p, "publish --dry-run --registry dummy-registry");
+    check_archive();
+    assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
+fn package_rejects_a_pin_only_available_in_the_overlay_registry() {
+    let p = setup();
+    let version = "1.2.4-0.acme.1";
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml")
+            .replace("[package]", "[package]\nversion = '1.0.0'")
+            .replace("1.2.3", &format!("={version}")),
+    );
+    Package::new("foo", "1.2.3").publish();
+    let checksum = Package::new("foo", version).alternative(true).publish();
+    run(&p, "generate-lockfile");
+    assert_overlay(&p, version, &checksum);
+    let lock = p.read_lockfile();
+
+    p.cargo("package -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_status(101)
+        .with_stderr_data(str![[r#"
+...
+[ERROR] failed to prepare local package for uploading
+
+Caused by:
+  failed to select a version for the requirement `foo = "=1.2.4-0.acme.1"`
+  candidate versions found which didn't match: 1.2.3
+  location searched: `dummy-registry` index (which is replacing registry `crates-io`)
+  required by package `consumer v1.0.0 ([ROOT]/foo)`
+...
+"#]])
+        .run();
+    assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
 fn latest_overlay_locks_provider_and_checksum() {
     let p = setup();
     // The prefix alone does not opt the primary registry into prereleases.
@@ -1778,57 +1864,4 @@ fn manual_tag_change_keeps_locked_provider_but_limits_updates() {
     assert_upstream(&p, "1.2.3", &upstream);
     tagged("update -p foo --overlay-only").run();
     assert_overlay(&p, debian, &debian_sum);
-}
-
-#[cargo_test]
-fn packaged_lockfile_uses_the_workspace_overlay() {
-    let p = setup();
-    p.change_file(
-        "Cargo.toml",
-        &(p.read_file("Cargo.toml")
-            .replace("[package]", "[package]\nversion = '1.0.0'")
-            + "\nbar = '1'\n"),
-    );
-    let bar = Package::new("bar", "1.0.0").publish();
-    Package::new("foo", "1.2.3").publish();
-    let overlay = Package::new("foo", "1.2.4-0.acme.1")
-        .alternative(true)
-        .publish();
-
-    let check_archive = || {
-        let name = "consumer-1.0.0.crate";
-        let archive = std::fs::File::open(p.root().join("target/package").join(name)).unwrap();
-        cargo_test_support::publish::validate_crate_contents(
-            archive,
-            name,
-            &["Cargo.lock", "Cargo.toml", "Cargo.toml.orig", "src/lib.rs"],
-            [(
-                "Cargo.lock",
-                format!(
-                    r#"...
-name = "bar"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "{bar}"
-...
-name = "foo"
-version = "1.2.4-0.acme.1"
-source = "registry+[ROOTURL]/alternative-registry"
-overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "{overlay}"
-"#
-                ),
-            )],
-        );
-    };
-    run(&p, "package");
-    check_archive();
-
-    run(&p, "generate-lockfile");
-    assert_overlay(&p, "1.2.4-0.acme.1", &overlay);
-    let lock = p.read_lockfile();
-    Package::new("bar", "1.1.0").publish();
-    run(&p, "publish --dry-run --registry dummy-registry");
-    check_archive();
-    assert_eq!(p.read_lockfile(), lock);
 }

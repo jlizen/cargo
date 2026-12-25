@@ -188,6 +188,11 @@ async fn check_overlay(
 }
 
 impl PackageRegistry<'_> {
+    /// Resolve the packaged lockfile without the publisher's overlay registry.
+    pub(crate) fn disable_overlay_registry(&mut self) {
+        self.source_config.disable_overlay_registry();
+    }
+
     async fn read_overlay_advertisement(&self, primary: SourceId) -> CargoResult<()> {
         self.ensure_loaded(primary, Kind::Normal)?;
         let source = self.sources.borrow().get(primary).unwrap().clone();

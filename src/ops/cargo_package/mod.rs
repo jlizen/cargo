@@ -775,13 +775,24 @@ fn build_lock(
     }
     let mut tmp_reg = tmp_ws.package_registry()?;
 
+    // An installer may not have access to the publisher's overlay registry.
+    let exclude_overlays = gctx.cli_unstable().overlay_registries_enabled();
+    if exclude_overlays {
+        tmp_reg.disable_overlay_registry();
+    }
+    let keep = |id: &PackageId| {
+        orig_resolve
+            .as_ref()
+            .is_none_or(|resolve| !resolve.overlays().contains_key(id))
+    };
+
     let mut new_resolve = ops::resolve_with_previous(
         &mut tmp_reg,
         &tmp_ws,
         &CliFeatures::new_all(true),
         HasDevUnits::Yes,
         orig_resolve.as_ref(),
-        None,
+        exclude_overlays.then_some(&keep),
         &[],
         true,
     )?;

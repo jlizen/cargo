@@ -553,6 +553,39 @@ fn overlay_only_uses_the_advertised_registry_for_an_exact_pin() {
 }
 
 #[cargo_test]
+fn packaging_skips_the_advertised_registry() {
+    let (_primary, p) = setup();
+    p.change_file(
+        "Cargo.toml",
+        &p.read_file("Cargo.toml")
+            .replace("[package]", "[package]\nversion = '1.0.0'"),
+    );
+    cargo(&p, "generate-lockfile").run();
+    assert_overlay(&p);
+    let lock = p.read_lockfile();
+    cargo(&p, "package --no-verify").run();
+    let name = "consumer-1.0.0.crate";
+    let archive = std::fs::File::open(p.root().join("target/package").join(name)).unwrap();
+    cargo_test_support::publish::validate_crate_contents(
+        archive,
+        name,
+        &["Cargo.lock", "Cargo.toml", "Cargo.toml.orig", "src/lib.rs"],
+        [(
+            "Cargo.lock",
+            str![[r#"
+...
+name = "foo"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "[..]"
+...
+"#]],
+        )],
+    );
+    assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
 fn advertised_registry_in_manual_mode_takes_precedence_over_local_tag() {
     let (_primary, p) = setup();
     p.change_file(".cargo/config.toml", "");
@@ -631,30 +664,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 }
 
 #[cargo_test]
-fn precise_overlay_from_primary_when_no_registry_is_advertised() {
-    let (_primary, p) = setup();
-    advertise(None);
-    p.cargo("generate-lockfile").run();
-    Package::new("foo", "1.2.4-0.local.1").publish();
-    cargo(
-        &p,
-        "update -p foo --precise 1.2.4-0.local.1 -Zoverlay-convention",
-    )
-    .run();
-    p.assert_file(
-        "Cargo.lock",
-        str![[r#"
-...
-name = "foo"
-version = "1.2.4-0.local.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-...
-"#]],
-    );
-}
-
-#[cargo_test]
-fn package_keeps_the_advertised_registry() {
+fn package_keeps_only_the_same_source_overlay() {
     let (_primary, p) = setup();
     p.change_file(
         "Cargo.toml",
@@ -692,12 +702,35 @@ version = "1.0.1-0.local.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 ...
 name = "foo"
-version = "1.2.4-0.fix.1"
-source = "registry+https://security.invalid/index.git"
-overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "[..]"
 ...
 "#]],
         )],
     );
     assert_eq!(p.read_lockfile(), lock);
+}
+
+#[cargo_test]
+fn precise_overlay_from_primary_when_no_registry_is_advertised() {
+    let (_primary, p) = setup();
+    advertise(None);
+    p.cargo("generate-lockfile").run();
+    Package::new("foo", "1.2.4-0.local.1").publish();
+    cargo(
+        &p,
+        "update -p foo --precise 1.2.4-0.local.1 -Zoverlay-convention",
+    )
+    .run();
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "foo"
+version = "1.2.4-0.local.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+...
+"#]],
+    );
 }

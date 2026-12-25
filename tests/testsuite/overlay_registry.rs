@@ -874,6 +874,38 @@ version = "1.0.0"
 }
 
 #[cargo_test]
+fn overlay_can_require_an_overlay_through_the_primary() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("bar", "1.0.0").publish();
+    Package::new("bar", "1.0.1-0.acme.1")
+        .alternative(true)
+        .publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .dep("bar", "=1.0.1-0.acme.1")
+        .publish();
+    run(&p, "check");
+    p.assert_file(
+        "Cargo.lock",
+        str![[r#"
+...
+name = "bar"
+version = "1.0.1-0.acme.1"
+source = "registry+[ROOTURL]/alternative-registry"
+overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
+...
+name = "foo"
+version = "1.2.4-0.acme.1"
+source = "registry+[ROOTURL]/alternative-registry"
+overlay-of = "registry+https://github.com/rust-lang/crates.io-index"
+...
+"#]],
+    );
+    run(&p, "check --locked");
+}
+
+#[cargo_test]
 fn overlay_redirects_a_dependency_to_a_fork() {
     let p = setup();
     Package::new("bar", "1.0.0").publish();
@@ -971,6 +1003,55 @@ dependencies = [
 
 "#]],
     );
+}
+
+#[cargo_test]
+fn a_fork_range_can_select_a_stable_release() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("bar", "1.0.1-0.acme.1")
+        .alternative(true)
+        .publish();
+    Package::new("bar", "1.0.1").alternative(true).publish();
+    for (revision, req) in [("1", "=1.0.1"), ("2", "1.0.1-0.acme.1")] {
+        Package::new("foo", &format!("1.2.4-0.acme.{revision}"))
+            .alternative(true)
+            .registry_dep("bar", req)
+            .publish();
+    }
+    p.cargo("tree -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.4-0.acme.2 (registry `security`)
+    └── bar v1.0.1 (registry `security`)
+
+"#]])
+        .run();
+}
+
+#[cargo_test]
+fn upstream_dependencies_keep_their_ordinary_requirements() {
+    let p = setup();
+    Package::new("foo", "1.2.3").publish();
+    Package::new("foo", "1.2.4-0.acme.1")
+        .alternative(true)
+        .dep("bar", "1")
+        .publish();
+    Package::new("bar", "1.0.0")
+        .registry_dep("leaf", "1")
+        .publish();
+    Package::new("leaf", "1.0.0").alternative(true).publish();
+    p.cargo("tree -Zoverlay-registry")
+        .masquerade_as_nightly_cargo(&["overlay-registry"])
+        .with_stdout_data(str![[r#"
+consumer v0.0.0 ([ROOT]/foo)
+└── foo v1.2.4-0.acme.1 (registry `security`)
+    └── bar v1.0.0
+        └── leaf v1.0.0 (registry `security`)
+
+"#]])
+        .run();
 }
 
 #[cargo_test]

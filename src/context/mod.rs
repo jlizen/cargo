@@ -1454,7 +1454,7 @@ impl GlobalContext {
         let unstable = self.cli_unstable();
         if unstable.same_source_overlays() {
             VersionReqMatchMode::Overlay
-        } else if unstable.prerelease || unstable.overlay_registry {
+        } else if unstable.prerelease || unstable.overlay_registries_enabled() {
             VersionReqMatchMode::Prerelease
         } else {
             VersionReqMatchMode::Default

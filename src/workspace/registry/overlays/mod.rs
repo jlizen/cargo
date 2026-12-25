@@ -188,6 +188,27 @@ async fn check_overlay(
 }
 
 impl PackageRegistry<'_> {
+    async fn read_overlay_advertisement(&self, primary: SourceId) -> CargoResult<()> {
+        self.ensure_loaded(primary, Kind::Normal)?;
+        let source = self.sources.borrow().get(primary).unwrap().clone();
+        let url = source
+            .registry_config()
+            .await?
+            .and_then(|cfg| cfg.overlay_with);
+        self.source_config.record_advertised_overlay(&*source, url)
+    }
+
+    /// Use the same provider for candidate discovery and locked replay.
+    async fn resolve_overlay_provider(
+        &self,
+        primary: SourceId,
+    ) -> CargoResult<Option<OverlayRegistry>> {
+        if self.source_config.should_discover_overlay(primary) {
+            self.read_overlay_advertisement(primary).await?;
+        }
+        Ok(self.source_config.overlay_provider(primary))
+    }
+
     /// Keep locked revisions separate from those eligible for a manual update.
     pub(crate) fn register_previous_overlays(
         &mut self,
@@ -245,18 +266,20 @@ impl PackageRegistry<'_> {
 
     /// If `dep` is locked to an overlay, return a copy pointing to its provider.
     /// Fail if the configured provider does not match the lockfile.
-    pub(super) fn redirect_locked_overlay(
+    pub(super) async fn redirect_locked_overlay(
         &self,
         dep: &Dependency,
     ) -> CargoResult<Option<Dependency>> {
         let Some((id, primary)) = find_locked_overlay_for(&self.locked_overlays, dep) else {
             return Ok(None);
         };
+        // Locked builds can reuse a cached advertisement from the primary index.
+        let primary = primary.with_locked_precise();
         anyhow::ensure!(
             is_overlay(id.version())
-                && self.source_config.overlay_provider(primary).map(|p| p.id)
+                && self.resolve_overlay_provider(primary).await?.map(|p| p.id)
                     == Some(id.source_id()),
-            "locked overlay `{id}` requires `-Zoverlay-registry` and a matching `overlay-with` for `{primary}`"
+            "locked overlay `{id}` requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry` and a matching `overlay-with` for `{primary}`"
         );
         // Redirect only the query so the dependency retains its declared source for `overlay-of`.
         Ok(Some(dep.clone().map_source(primary, id.source_id())))
@@ -372,14 +395,14 @@ impl PackageRegistry<'_> {
         // The source handles ordinary `--precise` requests. When either registry
         // could supply the target, `defer_precise_overlay` clears it from the
         // source and saves it for `precise_overlay_for` below.
-        if self.gctx.cli_unstable().overlay_registry
+        if self.gctx.cli_unstable().overlay_registries_enabled()
             && !has_patches
             && source
                 .source_id()
                 .precise_registry_version(&dep.package_name())
                 .is_none()
         {
-            let provider = self.source_config.overlay_provider(dep.source_id());
+            let provider = self.resolve_overlay_provider(dep.source_id()).await?;
             if let Some(version) = self.precise_overlay_for(dep) {
                 let entry = self
                     .query_precise_with_overlays(provider, dep, source, version)

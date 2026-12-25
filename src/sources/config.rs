@@ -4,6 +4,8 @@
 //! structure usable by Cargo itself. Currently, this is primarily used to map
 //! sources to one another via the `replace-with` key in `.cargo/config`.
 
+use std::cell::Cell;
+
 use anyhow::{Context as _, bail};
 use cargo_util::collections::HashMap;
 use tracing::debug;
@@ -43,6 +45,10 @@ pub struct SourceConfigMap<'gctx> {
     local_overlays: HashMap<SourceId, SourceId>,
     /// The primary source name and registry selected by `overlay-with`.
     configured_overlay: Option<(String, OverlayRegistry)>,
+    /// The primary registry and its advertised overlay registry.
+    advertised_overlay: Cell<Option<(SourceId, OverlayRegistry)>>,
+    /// Packaging disables discovery even when the command opted in.
+    allow_advertised_overlay: bool,
     gctx: &'gctx GlobalContext,
 }
 
@@ -97,14 +103,24 @@ pub(crate) struct OverlayPolicy {
     pub(crate) selection: Option<OverlaySelection>,
     /// Whether to look up the registry's advertised overlay tag.
     pub(super) discover_registry_tag: bool,
+    /// An advertised registry takes precedence over all overlays in this index.
+    pub(super) discover_registry_provider: bool,
 }
 
 impl OverlayPolicy {
-    /// Use the advertised tag when present, falling back to the local selection.
+    /// Determine which overlays Cargo can select from this index.
     pub(super) fn resolve(
         self,
         config: Option<RegistryConfig>,
     ) -> CargoResult<Option<OverlaySelection>> {
+        if self.discover_registry_provider
+            && config.as_ref().is_some_and(|c| c.overlay_with.is_some())
+        {
+            return Ok(None);
+        }
+        if !self.discover_registry_tag {
+            return Ok(self.selection);
+        }
         match config.and_then(|c| c.overlay_tag) {
             Some(tag) => OverlaySelection::tag(&tag).map(Some),
             None => Ok(self.selection),
@@ -121,7 +137,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
         if let Some(sources) = sources {
             let mut overlay = None;
             for (key, mut value) in sources {
-                if gctx.cli_unstable().overlay_registry
+                if gctx.cli_unstable().overlay_registries_enabled()
                     && let Some(target) = value.overlay_with.take()
                 {
                     anyhow::ensure!(overlay.is_none(), "only one overlay registry is supported");
@@ -131,7 +147,8 @@ impl<'gctx> SourceConfigMap<'gctx> {
             }
             if let Some((primary, target)) = overlay {
                 let provider = base.validate_overlay(&primary, &target)?;
-                let registry = base.overlay_registry(base.cfgs[&primary].id, provider)?;
+                let registry =
+                    base.overlay_registry(base.cfgs[&primary].id, provider, OverlayMode::Auto)?;
                 base.configured_overlay = Some((primary, registry));
             }
         }
@@ -158,6 +175,8 @@ impl<'gctx> SourceConfigMap<'gctx> {
             id2name: HashMap::default(),
             local_overlays: HashMap::default(),
             configured_overlay: None,
+            advertised_overlay: Cell::new(None),
+            allow_advertised_overlay: gctx.cli_unstable().advertised_overlay_registry,
             gctx,
         };
         base.add(
@@ -227,6 +246,24 @@ impl<'gctx> SourceConfigMap<'gctx> {
         Ok(source.id)
     }
 
+    /// Return the source ID for an advertised overlay registry.
+    fn parse_advertised_overlay(url: &str) -> CargoResult<SourceId> {
+        let url = Url::parse(url).context("invalid `overlay-with` index URL")?;
+        // Allow sparse URLs here so `check_overlay_index` can report the Git requirement.
+        anyhow::ensure!(
+            matches!(
+                url.scheme(),
+                "https" | "http" | "sparse+https" | "sparse+http"
+            ) && url.has_host(),
+            "expected an HTTP(S) registry index for `overlay-with`"
+        );
+        anyhow::ensure!(
+            url.password().is_none(),
+            "registry URLs may not contain passwords"
+        );
+        SourceId::for_registry(&url)
+    }
+
     /// Require an index Cargo can query locally to avoid a request per dependency.
     fn check_overlay_index(provider: SourceId, mirror: SourceId) -> CargoResult<()> {
         anyhow::ensure!(
@@ -242,13 +279,79 @@ impl<'gctx> SourceConfigMap<'gctx> {
 
     /// Return the overlay registry for this primary registry, if any.
     pub(crate) fn overlay_provider(&self, id: SourceId) -> Option<OverlayRegistry> {
-        let (name, provider) = self.configured_overlay.as_ref()?;
-        (self.id2name.get(&id)? == name).then_some(*provider)
+        if let Some((name, provider)) = &self.configured_overlay {
+            return (self.id2name.get(&id)? == name).then_some(*provider);
+        }
+        let (primary, provider) = self.advertised_overlay.get()?;
+        (primary == id).then_some(provider)
+    }
+
+    /// Whether to consult this registry for an overlay advertisement.
+    pub(crate) fn should_discover_overlay(&self, id: SourceId) -> bool {
+        if !self.allow_advertised_overlay
+            || self.configured_overlay.is_some()
+            || !id.is_remote_registry()
+        {
+            return false;
+        }
+        if let Some((primary, provider)) = self.advertised_overlay.get() {
+            // Don't follow advertisements from the overlay registry itself.
+            if id == provider.id {
+                return false;
+            }
+            if id == primary {
+                // A locked lookup may have read a cached advertisement.
+                // Recheck it in case the index has since been refreshed.
+                return primary.has_locked_precise();
+            }
+        }
+        true
+    }
+
+    /// Validate and record the overlay registry advertised in `config.json`.
+    pub(crate) fn record_advertised_overlay(
+        &self,
+        source: &dyn Source,
+        url: Option<String>,
+    ) -> CargoResult<()> {
+        let primary = source.source_id();
+        let Some(url) = url else {
+            anyhow::ensure!(
+                self.overlay_provider(primary).is_none(),
+                "{primary} stopped advertising its overlay provider during resolution"
+            );
+            return Ok(());
+        };
+        let provider = Self::parse_advertised_overlay(&url)?;
+        let mirror = match self.id2name.get(&provider) {
+            Some(name) => self.resolve_replacement(name)?.1,
+            None => provider,
+        };
+        let upstream = source.replaced_source_id();
+        anyhow::ensure!(
+            !Self::same_registry(primary, provider) && !Self::same_registry(upstream, mirror),
+            "expected a separate registry for `overlay-with`"
+        );
+        Self::check_overlay_index(provider, mirror)?;
+        if let Some((previous, advertised)) = self.advertised_overlay.get() {
+            anyhow::ensure!(
+                previous == primary,
+                "only one overlay registry is supported"
+            );
+            anyhow::ensure!(
+                advertised.id == provider,
+                "{primary} changed its overlay registry during resolution"
+            );
+        }
+        let provider = self.overlay_registry(primary, provider, OverlayMode::Manual)?;
+        // Keep the updated lock status even when the source IDs compare equal.
+        self.advertised_overlay.set(Some((primary, provider)));
+        Ok(())
     }
 
     /// Whether any primary registry has an overlay registry.
     pub(crate) fn has_overlay(&self) -> bool {
-        self.configured_overlay.is_some()
+        self.configured_overlay.is_some() || self.advertised_overlay.get().is_some()
     }
 
     /// Follow `replace-with` to the final source name and ID without loading it.
@@ -368,11 +471,16 @@ restore the source replacement configuration to continue the build
         Ok((mode, tag))
     }
 
-    fn overlay_registry(&self, primary: SourceId, id: SourceId) -> CargoResult<OverlayRegistry> {
+    fn overlay_registry(
+        &self,
+        primary: SourceId,
+        id: SourceId,
+        default_mode: OverlayMode,
+    ) -> CargoResult<OverlayRegistry> {
         let (mode, tag) = self.overlay_settings(primary)?;
         Ok(OverlayRegistry {
             id,
-            mode: mode.unwrap_or(OverlayMode::Auto),
+            mode: mode.unwrap_or(default_mode),
             selection: match tag {
                 Some(tag) => OverlaySelection::tag(&tag)?,
                 None => OverlaySelection::SharedPrefix,
@@ -401,7 +509,7 @@ restore the source replacement configuration to continue the build
                     // A local tag takes precedence over the registry's tag.
                     Some(tag) => Ok(OverlayPolicy {
                         selection: Some(OverlaySelection::tag(&tag)?),
-                        discover_registry_tag: false,
+                        ..OverlayPolicy::default()
                     }),
                     None => Ok(OverlayPolicy {
                         selection: unstable
@@ -409,6 +517,7 @@ restore the source replacement configuration to continue the build
                             .then_some(OverlaySelection::SharedPrefix),
                         discover_registry_tag: unstable.advertised_overlay_tag
                             && id.is_remote_registry(),
+                        ..OverlayPolicy::default()
                     }),
                 }
             }
@@ -425,7 +534,12 @@ restore the source replacement configuration to continue the build
         if self.overlay_provider(original).is_some() {
             return Ok(OverlayPolicy::default());
         }
-        self.overlay_policy(id, OverlayQuery::AutoSelect)
+
+        let mut policy = self.overlay_policy(id, OverlayQuery::AutoSelect)?;
+        if policy.selection.is_some() || policy.discover_registry_tag {
+            policy.discover_registry_provider = self.should_discover_overlay(original);
+        }
+        Ok(policy)
     }
 
     /// Gets the [`Source`] for a given [`SourceId`] without performing any source replacement.
@@ -556,4 +670,22 @@ restore the source replacement configuration to continue the build
             Ok(url)
         }
     }
+}
+
+#[test]
+fn unchanged_advertisement_stops_discovery_after_refresh() -> CargoResult<()> {
+    let gctx = GlobalContext::default()?;
+    let mut config = SourceConfigMap::empty(&gctx)?;
+    config.allow_advertised_overlay = true;
+    let primary = SourceId::for_registry(&Url::parse("https://primary.invalid/index")?)?;
+    let url = "https://security.invalid/index";
+
+    let locked = primary.with_locked_precise().load(&gctx)?;
+    config.record_advertised_overlay(&*locked, Some(url.into()))?;
+    assert!(config.should_discover_overlay(primary));
+
+    let refreshed = primary.load(&gctx)?;
+    config.record_advertised_overlay(&*refreshed, Some(url.into()))?;
+    assert!(!config.should_discover_overlay(primary));
+    Ok(())
 }

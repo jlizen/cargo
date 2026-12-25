@@ -11,7 +11,7 @@ use crate::sources::IndexSummary;
 use crate::sources::config::{OverlayQuery, OverlayRegistry};
 use crate::sources::source::{OverlaySelection, QueryKind, Source};
 use crate::util::{CargoResult, OptVersionReq, VersionReqMatchMode, is_overlay_update};
-use crate::workspace::{Dependency, PackageId};
+use crate::workspace::{Dependency, PackageId, SourceId};
 
 /// Whether `--overlay-only` restricts resolution for this dependency.
 pub(super) enum OverlayRestriction {
@@ -64,6 +64,10 @@ impl PackageRegistry<'_> {
             }))?;
         }
         if !overlays.is_empty() {
+            if self.gctx.cli_unstable().advertised_overlay_registry {
+                let sources = targets.iter().filter_map(|id| overlays.get(id));
+                self.discover_overlay_registries(sources.map(|id| id.without_precise()))?;
+            }
             // Keep unauthorized overlays locked so replay reports the missing registry
             // instead of silently switching to an upstream release.
             targets.retain(|id| match overlays.get(id) {
@@ -76,6 +80,19 @@ impl PackageRegistry<'_> {
         }
         self.overlay_updates =
             OverlayUpdates::OverlayOnly(PreviousVersions::new(targets.iter().copied(), previous));
+        Ok(())
+    }
+
+    /// Discover the advertised overlay registry for each distinct source.
+    fn discover_overlay_registries(
+        &self,
+        sources: impl Iterator<Item = SourceId>,
+    ) -> CargoResult<()> {
+        for source in sources.collect::<HashSet<_>>() {
+            if self.source_config.should_discover_overlay(source) {
+                crate::util::block_on(self.read_overlay_advertisement(source))?;
+            }
+        }
         Ok(())
     }
 

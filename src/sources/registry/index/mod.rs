@@ -294,8 +294,7 @@ impl<'gctx> RegistryIndex<'gctx> {
             .ok_or_else(|| internal(format!("no hash listed for {}", pkg)))?)
     }
 
-    /// Resolve the source's overlay policy using the registry's advertised
-    /// tag when enabled.
+    /// Resolve the source's overlay policy using registry advertisements.
     async fn resolve_overlay_selection(
         &self,
         req: &OptVersionReq,
@@ -303,7 +302,10 @@ impl<'gctx> RegistryIndex<'gctx> {
     ) -> CargoResult<Option<OverlaySelection>> {
         let policy = self.overlay_policy;
         // Locked and precise requests already identify a version.
-        if !policy.discover_registry_tag || req.is_locked() || req.is_precise() {
+        if (!policy.discover_registry_tag && !policy.discover_registry_provider)
+            || req.is_locked()
+            || req.is_precise()
+        {
             return Ok(policy.selection);
         }
         policy.resolve(load.config().await?)

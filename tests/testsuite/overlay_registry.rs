@@ -1041,7 +1041,7 @@ fn denied(cmd: &mut Execs) {
     cmd.with_status(101)
         .with_stderr_data(str![[r#"
 ...
-[..]locked overlay [..] requires `-Zoverlay-registry` and a matching `overlay-with` [..]
+[..]locked overlay [..] requires `-Zoverlay-registry` or `-Zadvertised-overlay-registry` and a matching `overlay-with` [..]
 ...
 "#]])
         .run();

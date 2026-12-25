@@ -524,11 +524,14 @@ fn report_overlays(
     if unstable.overlay_convention {
         command.push_str(" -Zoverlay-convention");
     }
-    if unstable.overlay_registry {
+    if unstable.overlay_registry && !unstable.advertised_overlay_registry {
         command.push_str(" -Zoverlay-registry");
     }
     if unstable.overlay_tag && !unstable.advertised_overlay_tag {
         command.push_str(" -Zoverlay-tag");
+    }
+    if unstable.advertised_overlay_registry {
+        command.push_str(" -Zadvertised-overlay-registry");
     }
     if unstable.advertised_overlay_tag {
         command.push_str(" -Zadvertised-overlay-tag");

@@ -127,7 +127,7 @@ impl PackageRegistry<'_> {
                 && provider.selection.matches(version)
                 && is_overlay_update(version, id.version())
                 && let OverlayEligibility::Eligible =
-                    check_overlay(&*source, &dep, &entry).await.ok()?
+                    check_overlay(self, &*source, &dep, &entry).await.ok()?
             {
                 candidates.push(candidate);
             }

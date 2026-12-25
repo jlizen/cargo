@@ -212,10 +212,12 @@ impl PackageRegistry<'_> {
                 if !allows_update(locked, id, Some(provider.selection)) {
                     continue;
                 }
-                // A later upstream collision does not invalidate the locked overlay.
-                if id != locked
-                    && check_overlay(primary, dep, &entry).await? != OverlayEligibility::Eligible
-                {
+                if id == locked {
+                    self.check_locked_overlay(dep.source_id(), &entry).await?;
+                } else if !matches!(
+                    check_overlay(self, primary, dep, &entry).await?,
+                    OverlayEligibility::Eligible
+                ) {
                     continue;
                 }
                 // A locked base and its overlay can yield the same candidate.

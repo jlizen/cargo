@@ -75,6 +75,7 @@ Each new feature described below should explain how to use it.
     * [direct-minimal-versions](#direct-minimal-versions) — Forces the resolver to use the lowest compatible version instead of the highest.
     * [public-dependency](#public-dependency) --- Allows dependencies to be classified as either public or private.
     * [msrv-policy](#msrv-policy) --- MSRV-aware resolver and version selection
+    * [Overlays](#overlays) --- Select downstream releases.
     * [prerelease](#prerelease) --- Allows pre-release versions to be selected with `update --precise`
     * [sbom](#sbom) --- Generates SBOM pre-cursor files for compiled artifacts
     * [feature-unification](#feature-unification) --- Enable new feature unification modes in workspaces
@@ -460,6 +461,202 @@ Without the flag, Cargo considers `0.1.2-pre.0` incompatible with `0.1.1` again
 and may either downgrade `my-dependency` back to `0.1.1` or fail with a resolution error.
 
 The same pre-release matching also applies when matching `[patch]` entries against dependency requirements.
+
+## Overlays
+
+An overlay is a downstream release of a crate. It uses the next patch
+number and `-0.` followed by a label of ASCII letters. Further dotted
+identifiers follow SemVer prerelease rules. All overlay flags enable
+[`-Zprerelease`](#prerelease).
+
+### Matching version requirements {#overlay-exact-version-requirements}
+
+Both `foo = "1.2.3"` and `foo = "=1.2.3"` accept `1.2.3` and eligible
+overlays such as `1.2.4-0.acme.1`. Pin that revision with
+`foo = "=1.2.4-0.acme.1"`.
+
+### Resolution and updates {#updating-with-overlays}
+
+The `overlay` setting controls when Cargo adopts downstream releases.
+
+- `overlay = "auto"` lets Cargo select eligible overlays when resolving
+  dependencies or running `cargo update`.
+- `overlay = "manual"` makes Cargo suggest overlays. An ordinary update
+  can keep a matching locked overlay or select a newer upstream release,
+  but won't adopt a new overlay automatically.
+
+**For both modes**
+
+- `cargo update --overlay-only` applies overlays to versions in `Cargo.lock`.
+  Add `-p foo` to target one crate or `-p foo --recursive` to include its
+  dependencies. Cargo can add or upgrade dependencies as needed.
+- `cargo update -p foo --precise 1.2.3` switches `foo` from
+  `1.2.4-0.acme.1` back to the upstream release `1.2.3`.
+
+### Tag-based overlays
+
+When a source carries both upstream and downstream releases, Cargo can
+match any overlay label or a specific tag.
+
+| Version | Any label | `overlay-tag = "acme"` |
+| --- | --- | --- |
+| `1.2.4-0.acme.1` | Yes | Yes |
+| `1.2.4-0.mypatch.1` | Yes | No |
+| `1.2.4-alpha.1` | No | No |
+
+#### overlay-convention
+
+Use this flag with a source that reserves the overlay naming convention.
+The example overrides the [`manual` default](#updating-with-overlays).
+
+```toml
+# .cargo/config.toml
+[source.crates-io]
+replace-with = "distribution"
+
+[source.distribution]
+directory = "vendor"
+overlay = "auto"
+```
+
+#### overlay-tag
+
+For overlays from the same source, the default is [`auto`](#updating-with-overlays).
+
+```toml
+# .cargo/config.toml
+[registries.example]
+index = "sparse+https://registry.example/"
+overlay-tag = "acme"
+```
+
+#### advertised-overlay-tag
+
+The registry advertises a tag in `config.json`. This flag also enables
+[`-Zoverlay-tag`](#overlay-tag).
+
+```json
+{
+  "dl": "https://registry.example/crates",
+  "overlay-tag": "acme"
+}
+```
+
+The default is [`manual`](#updating-with-overlays). To adopt overlays
+automatically, set `overlay = "auto"` on the upstream registry.
+
+```toml
+# .cargo/config.toml
+[registries.example]
+index = "sparse+https://registry.example/"
+overlay = "auto"
+```
+
+### Overlay registries
+
+An overlay registry hosts downstream releases of crates from a primary
+registry. Cargo consults both registries when resolving dependencies.
+
+The overlay registry requires a Git index. The primary registry can use a
+Git or sparse index and must contain the upstream version but not the
+downstream version.
+
+For locked builds and installs, the configured or advertised registry must
+match `source` in `Cargo.lock`. `overlay-of` identifies the upstream registry.
+
+`cargo package` and `cargo publish` exclude external overlays from the
+packaged lockfile. Packaging fails if a required version exists only there.
+
+#### Dependencies of downstream releases
+
+A downstream release can depend on an upstream version, an overlay of that
+version, or a fork hosted only in the same overlay registry.
+For a fork, the downstream release must pin an exact downstream version
+(for example, `bar-fork = "=1.0.1-0.acme.1"`).
+
+#### overlay-registry
+
+Set `overlay-with` on the primary source.
+The default is [`auto`](#updating-with-overlays).
+
+```toml
+# .cargo/config.toml
+[source.crates-io]
+overlay-with = "security"
+
+[source.security]
+registry = "https://security.example.com/index.git"
+```
+
+##### Local registry overlays
+
+Use `replace-with` to read overlays from disk while fetching upstream
+releases from crates.io.
+
+```toml
+# .cargo/config.toml
+[source.crates-io]
+overlay-with = "security"
+
+[source.security]
+registry = "https://security.example.com/index.git"
+replace-with = "installed"
+
+[source.installed]
+local-registry = "/usr/share/cargo/overlays"
+# For unpacked crates, use directory instead.
+# directory = "/usr/share/cargo/overlays"
+```
+
+Cargo records the URL of `security` in `Cargo.lock`, but no registry needs
+to exist at that URL.
+
+#### advertised-overlay-registry
+
+The primary registry advertises an overlay registry in `config.json`.
+This flag also enables [`-Zoverlay-registry`](#overlay-registry).
+
+```json
+{
+  "dl": "https://registry.example/crates",
+  "overlay-with": "https://security.example.com/index.git"
+}
+```
+
+The default is [`manual`](#updating-with-overlays). To adopt overlays
+automatically, set `overlay = "auto"` on the upstream registry.
+
+```toml
+# .cargo/config.toml
+[registries.example]
+index = "sparse+https://registry.example/"
+overlay = "auto"
+```
+
+### Precedence when combining overlay flags {#selection-precedence}
+
+Cargo checks the enabled flags in the order shown.
+
+| Flag | Where Cargo looks for overlays |
+| --- | --- |
+| [`-Zoverlay-registry`](#overlay-registry) | Registry named by a local `overlay-with` |
+| [`-Zadvertised-overlay-registry`](#advertised-overlay-registry) | Registry advertised by `overlay-with` in `config.json` |
+
+Cargo supports one external overlay registry. A local `overlay-with`
+disables discovery of advertised overlay registries for all sources.
+
+When Cargo selects an overlay registry, it ignores commingled downstream
+releases in the primary registry during automatic resolution. A local
+`overlay-tag` filters releases from the overlay registry. An advertised
+overlay registry still defaults to `manual`.
+
+Without an overlay registry, Cargo uses the first matching rule below.
+
+| Flag | Eligible overlays in the primary source |
+| --- | --- |
+| [`-Zoverlay-tag`](#overlay-tag) | Releases matching the local `overlay-tag` |
+| [`-Zadvertised-overlay-tag`](#advertised-overlay-tag) | Releases matching the advertised `overlay-tag` |
+| [`-Zoverlay-convention`](#overlay-convention) | Any overlay label |
 
 ## sbom
 * Tracking Issue: [#13709](https://github.com/rust-lang/cargo/pull/13709)

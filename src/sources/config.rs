@@ -9,7 +9,7 @@ use cargo_util::collections::HashMap;
 use tracing::debug;
 use url::Url;
 
-use crate::context::{self, OptValue, SourceConfigDef};
+use crate::context::{self, OptValue, OverlayMode, SourceConfigDef};
 use crate::sources::overlay::DependencyConfusionThreatOverlaySource;
 use crate::sources::source::Source;
 use crate::sources::{CRATES_IO_REGISTRY, ReplacedSource};
@@ -28,7 +28,7 @@ pub struct SourceConfigMap<'gctx> {
     /// Mapping of [`SourceId`] to the source name.
     id2name: HashMap<SourceId, String>,
     /// Mapping of sources to local registries that will be overlaid on them.
-    overlays: HashMap<SourceId, SourceId>,
+    local_overlays: HashMap<SourceId, SourceId>,
     gctx: &'gctx GlobalContext,
 }
 
@@ -51,6 +51,8 @@ struct SourceConfig {
     /// this configuration key was defined (such as the `.cargo/config` path
     /// or the environment variable name).
     replace_with: Option<(String, String)>,
+    /// The overlay mode set in `[source]`, overriding `[registries]`.
+    overlay: Option<OverlayMode>,
 }
 
 impl<'gctx> SourceConfigMap<'gctx> {
@@ -75,7 +77,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
         overlays: impl IntoIterator<Item = (SourceId, SourceId)>,
     ) -> CargoResult<SourceConfigMap<'gctx>> {
         let mut base = SourceConfigMap::new(gctx)?;
-        base.overlays = overlays.into_iter().collect();
+        base.local_overlays = overlays.into_iter().collect();
         Ok(base)
     }
 
@@ -85,7 +87,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
         let mut base = SourceConfigMap {
             cfgs: HashMap::default(),
             id2name: HashMap::default(),
-            overlays: HashMap::default(),
+            local_overlays: HashMap::default(),
             gctx,
         };
         base.add(
@@ -93,6 +95,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
             SourceConfig {
                 id: SourceId::crates_io(gctx)?,
                 replace_with: None,
+                overlay: None,
             },
         )?;
         if SourceId::crates_io_is_sparse(gctx)? {
@@ -101,6 +104,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
                 SourceConfig {
                     id: SourceId::crates_io_maybe_sparse_http(gctx)?,
                     replace_with: None,
+                    overlay: None,
                 },
             )?;
         }
@@ -110,6 +114,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
                 SourceConfig {
                     id: SourceId::for_alt_registry(&url.parse()?, CRATES_IO_REGISTRY)?,
                     replace_with: None,
+                    overlay: None,
                 },
             )?;
         }
@@ -126,7 +131,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
         debug!("loading: {}", id);
 
         let Some(mut name) = self.id2name.get(&id) else {
-            return self.load_overlaid(id);
+            return self.load_with_local_overlay(id);
         };
         let mut cfg_loc = "";
         let orig_name = name;
@@ -151,7 +156,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
                     name = s;
                     cfg_loc = c;
                 }
-                None if id == cfg.id => return self.load_overlaid(id),
+                None if id == cfg.id => return self.load_with_local_overlay(id),
                 None => {
                     break cfg.id.with_precise_from(id);
                 }
@@ -168,7 +173,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
             }
         };
 
-        let new_src = self.load_overlaid(new_id)?;
+        let new_src = self.load_with_local_overlay(new_id)?;
         let old_src = id.load(self.gctx)?;
         if !new_src.supports_checksums() && old_src.supports_checksums() {
             bail!(
@@ -199,10 +204,32 @@ restore the source replacement configuration to continue the build
         Ok(Box::new(ReplacedSource::new(id, new_id, new_src)))
     }
 
+    /// Return the source’s overlay mode, falling back to the registry setting.
+    pub(crate) fn overlay_mode(&self, id: SourceId) -> CargoResult<OverlayMode> {
+        if !self.gctx.cli_unstable().overlay_convention {
+            return Ok(OverlayMode::Manual);
+        }
+
+        let source = self.id2name.get(&id).and_then(|name| self.cfgs.get(name));
+        if let Some(mode) = source.and_then(|s| s.overlay) {
+            return Ok(mode);
+        }
+
+        let mode = if id.is_crates_io() {
+            self.gctx
+                .get(["registries", CRATES_IO_REGISTRY, "overlay"])?
+        } else if id.is_remote_registry() {
+            self.gctx.registry_config(&id)?.and_then(|cfg| cfg.overlay)
+        } else {
+            None
+        };
+        Ok(mode.unwrap_or_default())
+    }
+
     /// Gets the [`Source`] for a given [`SourceId`] without performing any source replacement.
-    fn load_overlaid(&self, id: SourceId) -> CargoResult<Box<dyn Source + 'gctx>> {
-        let src = id.load(self.gctx)?;
-        if let Some(overlay_id) = self.overlays.get(&id) {
+    fn load_with_local_overlay(&self, id: SourceId) -> CargoResult<Box<dyn Source + 'gctx>> {
+        let src = id.load_with_overlay_mode(self.gctx, self.overlay_mode(id)?)?;
+        if let Some(overlay_id) = self.local_overlays.get(&id) {
             let overlay = overlay_id.load(self.gctx())?;
             Ok(Box::new(DependencyConfusionThreatOverlaySource::new(
                 overlay, src,
@@ -303,6 +330,7 @@ restore the source replacement configuration to continue the build
             SourceConfig {
                 id: src,
                 replace_with,
+                overlay: def.overlay,
             },
         )?;
 

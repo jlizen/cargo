@@ -1113,6 +1113,8 @@ fn manual_update_with_advertised_tag() {
         p.change_file(".cargo/config.toml", config);
         cargo("update foo --precise 1.2.4-0.ubuntu.1").run();
         assert_locked("1.2.4-0.ubuntu.1");
+        cargo("update --overlay-only").run();
+        assert_locked("1.2.4-0.ubuntu.1");
         cargo("update foo").run();
         assert_locked("1.2.3");
     }

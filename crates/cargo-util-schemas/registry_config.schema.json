@@ -26,6 +26,13 @@
         "string",
         "null"
       ]
+    },
+    "overlay-with": {
+      "description": "Index URL of a separate overlay registry.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

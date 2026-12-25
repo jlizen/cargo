@@ -345,6 +345,10 @@ pub struct RegistryConfig {
     /// The registry’s prerelease tag for downstream releases.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay_tag: Option<String>,
+
+    /// Index URL of a separate overlay registry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_with: Option<String>,
 }
 
 impl RegistryConfig {

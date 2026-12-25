@@ -867,6 +867,7 @@ unstable_cli_options!(
     // All other unstable features.
     // Please keep this list lexicographically ordered.
     advanced_env: bool,
+    advertised_overlay_registry: bool = ("Use an overlay registry advertised by the primary registry"),
     advertised_overlay_tag: bool = ("Select overlays by a registry-advertised tag"),
     any_build_script_metadata: bool = ("Allow any build script to specify env vars via cargo::metadata=key=value"),
     avoid_dev_deps: bool = ("Avoid installing dev-dependencies if possible"),
@@ -1256,7 +1257,11 @@ fn parse_gitoxide(
 
 impl CliUnstable {
     pub(crate) fn overlays_enabled(&self) -> bool {
-        self.same_source_overlays() || self.overlay_registry
+        self.same_source_overlays() || self.overlay_registries_enabled()
+    }
+
+    pub(crate) fn overlay_registries_enabled(&self) -> bool {
+        self.overlay_registry || self.advertised_overlay_registry
     }
 
     /// Whether a release on the primary source can match against its upstream base.
@@ -1434,6 +1439,7 @@ impl CliUnstable {
             // Unstable features
             // Sorted alphabetically:
             "advanced-env" => self.advanced_env = parse_empty(k, v)?,
+            "advertised-overlay-registry" => self.advertised_overlay_registry = parse_empty(k, v)?,
             "advertised-overlay-tag" => self.advertised_overlay_tag = parse_empty(k, v)?,
             "any-build-script-metadata" => self.any_build_script_metadata = parse_empty(k, v)?,
             "avoid-dev-deps" => self.avoid_dev_deps = parse_empty(k, v)?,

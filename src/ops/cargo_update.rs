@@ -53,9 +53,7 @@ pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
 
 pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoResult<()> {
     if opts.overlay_only && !opts.gctx.cli_unstable().overlays_enabled() {
-        anyhow::bail!(
-            "`--overlay-only` requires `-Zoverlay-convention`, `-Zoverlay-tag` or `-Zadvertised-overlay-tag`"
-        )
+        anyhow::bail!("`--overlay-only` requires an unstable overlay flag")
     }
     if opts.recursive && opts.precise.is_some() {
         anyhow::bail!("cannot specify both recursive and precise simultaneously")
@@ -123,10 +121,10 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
                         //       seems like a pretty hokey reason to single out
                         //       the registry as well.
                         if pid.source_id().is_registry() {
-                            pid.source_id().with_precise_registry_version(
-                                pid.name(),
-                                pid.version().clone(),
+                            registry.prepare_precise_registry_update(
+                                pid,
                                 precise,
+                                &previous_resolve,
                             )?
                         } else {
                             pid.source_id().with_git_precise(Some(precise.to_string()))
@@ -163,20 +161,18 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
     }
 
     if opts.overlay_only {
-        prepare_overlay_update(
-            &mut registry,
-            &mut to_avoid,
-            &previous_resolve,
-            opts.recursive,
-        )?;
+        registry.prepare_overlay_update(&mut to_avoid, &previous_resolve, opts.recursive)?;
     } else if opts.gctx.cli_unstable().overlays_enabled() {
         // Updating a parent also unlocks its dependencies. Keep their overlays
         // eligible unless the user requested a specific version of that package.
-        registry.retain_overlays(previous_resolve.iter().filter(|id| {
-            id.source_id().is_registry()
-                && is_overlay(id.version())
-                && (opts.precise.is_none() || !to_avoid.contains(id))
-        }));
+        registry.retain_overlays(
+            previous_resolve.iter().filter(|id| {
+                id.source_id().is_registry()
+                    && is_overlay(id.version())
+                    && (opts.precise.is_none() || !to_avoid.contains(id))
+            }),
+            &previous_resolve,
+        );
     }
 
     // Here we place an artificial limitation that all non-registry sources
@@ -219,24 +215,6 @@ pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoRes
     } else {
         ops::write_pkg_lockfile(ws, &mut resolve)?;
     }
-    Ok(())
-}
-
-/// Allow overlays only for the upstream versions already in the lockfile.
-fn prepare_overlay_update(
-    registry: &mut PackageRegistry<'_>,
-    targets: &mut HashSet<PackageId>,
-    previous: &Resolve,
-    recursive: bool,
-) -> CargoResult<()> {
-    // Only update registry dependencies. Git revisions can change without
-    // a version bump, and path dependencies have no other versions to select.
-    targets.retain(|id| id.source_id().is_registry() && previous.contains(id));
-    if recursive {
-        // Request an index refresh so we can find new overlays even when the parent is locked.
-        registry.add_sources(targets.iter().map(|id| id.source_id().without_precise()))?;
-    }
-    registry.restrict_to_overlays(targets.iter().copied());
     Ok(())
 }
 
@@ -284,18 +262,12 @@ fn print_lockfile_generation(
         };
         match change.kind {
             PackageChangeKind::Added => {
-                let mut possibilities = if let Some(query) = change.alternatives_query() {
-                    crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?
-                } else {
-                    vec![]
-                };
-
-                overlays.extend(registry.available_overlays(change.package_id, &mut possibilities));
+                let possibilities = change.alternatives(registry, resolve, Some(&mut overlays))?;
                 let required_rust_version = report_required_rust_version(resolve, change);
                 let too_new = report_too_new(resolve, change, publish_age.as_ref());
                 let latest = report_latest(&possibilities, change, publish_age.as_ref());
                 let note = required_rust_version.or(too_new).or(latest);
-                let note = change.with_overlay_label(registry, note);
+                let note = change.with_overlay_label(registry, resolve, note);
 
                 if let Some(note) = note {
                     ws.gctx().shell().status_with_color(
@@ -345,19 +317,13 @@ fn print_lockfile_sync(
             PackageChangeKind::Added
             | PackageChangeKind::Upgraded
             | PackageChangeKind::Downgraded => {
-                let mut possibilities = if let Some(query) = change.alternatives_query() {
-                    crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?
-                } else {
-                    vec![]
-                };
-
-                overlays.extend(registry.available_overlays(change.package_id, &mut possibilities));
+                let possibilities = change.alternatives(registry, resolve, Some(&mut overlays))?;
                 let required_rust_version = report_required_rust_version(resolve, change);
                 let too_new = report_too_new(resolve, change, publish_age.as_ref());
                 let latest = report_latest(&possibilities, change, publish_age.as_ref());
                 let note = required_rust_version.or(too_new).or(latest);
                 let note = change
-                    .with_overlay_label(registry, note)
+                    .with_overlay_label(registry, resolve, note)
                     .unwrap_or_default();
 
                 ws.gctx().shell().status_with_color(
@@ -396,15 +362,9 @@ fn print_lockfile_updates(
     let mut unchanged_yanked = 0;
     let mut overlays = IndexMap::default();
     for change in changes.values() {
-        let mut possibilities = if let Some(query) = change.alternatives_query() {
-            crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?
-        } else {
-            vec![]
-        };
-
-        if !precise && !matches!(change.kind, PackageChangeKind::Removed) {
-            overlays.extend(registry.available_overlays(change.package_id, &mut possibilities));
-        }
+        let suggestions = (!precise && !matches!(change.kind, PackageChangeKind::Removed))
+            .then_some(&mut overlays);
+        let possibilities = change.alternatives(registry, resolve, suggestions)?;
         match change.kind {
             PackageChangeKind::Added
             | PackageChangeKind::Upgraded
@@ -414,7 +374,7 @@ fn print_lockfile_updates(
                 let latest = report_latest(&possibilities, change, publish_age.as_ref());
                 let note = required_rust_version.or(too_new).or(latest);
                 let note = change
-                    .with_overlay_label(registry, note)
+                    .with_overlay_label(registry, resolve, note)
                     .unwrap_or_default();
 
                 ws.gctx().shell().status_with_color(
@@ -560,11 +520,14 @@ fn report_overlays(
         .collect();
     let unstable = ws.gctx().cli_unstable();
     let mut command = format!("cargo update{target} --overlay-only");
-    // Keep all enabled overlay flags since different sources may need different flags.
+    // Keep the flags needed to reproduce selection across all sources.
     if unstable.overlay_convention {
         command.push_str(" -Zoverlay-convention");
     }
-    if unstable.overlay_tag {
+    if unstable.overlay_registry {
+        command.push_str(" -Zoverlay-registry");
+    }
+    if unstable.overlay_tag && !unstable.advertised_overlay_tag {
         command.push_str(" -Zoverlay-tag");
     }
     if unstable.advertised_overlay_tag {
@@ -968,27 +931,54 @@ impl PackageChange {
     fn with_overlay_label(
         &self,
         registry: &PackageRegistry<'_>,
+        resolve: &Resolve,
         note: Option<String>,
     ) -> Option<String> {
-        if registry.selected_overlay(self.package_id) {
+        if resolve.overlays().contains_key(&self.package_id)
+            || registry.selected_overlay(self.package_id)
+        {
             Some(format!(" (downstream release){}", note.unwrap_or_default()))
         } else {
             note
         }
     }
 
+    /// Collect overlay suggestions separately from ordinary version diagnostics.
+    fn alternatives(
+        &self,
+        registry: &PackageRegistry<'_>,
+        resolve: &Resolve,
+        suggestions: Option<&mut IndexMap<PackageId, Vec<PackageId>>>,
+    ) -> CargoResult<Vec<IndexSummary>> {
+        let Some(query) = self.alternatives_query(resolve) else {
+            return Ok(Vec::new());
+        };
+        let mut entries = crate::util::block_on(registry.query_vec(&query, QueryKind::Exact))?;
+        if let Some(suggestions) = suggestions {
+            suggestions.extend(registry.available_overlays(resolve, self.package_id, &mut entries));
+        }
+        Ok(entries)
+    }
+
     /// For querying [`PackageRegistry`] for alternative versions to report to the user
-    fn alternatives_query(&self) -> Option<crate::workspace::dependency::Dependency> {
+    fn alternatives_query(
+        &self,
+        resolve: &Resolve,
+    ) -> Option<crate::workspace::dependency::Dependency> {
         if !self.package_id.source_id().is_registry() {
             return None;
         }
 
-        let query = crate::workspace::dependency::Dependency::parse(
+        let mut query = crate::workspace::dependency::Dependency::parse(
             self.package_id.name(),
             None,
             self.package_id.source_id(),
         )
         .expect("already a valid dependency");
+        // Check the locked release for yanks. Report newer overlays separately.
+        if resolve.overlays().contains_key(&self.package_id) {
+            query.set_version_req(crate::util::OptVersionReq::exact(self.package_id.version()));
+        }
         Some(query)
     }
 }

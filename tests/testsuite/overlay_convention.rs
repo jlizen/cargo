@@ -760,7 +760,7 @@ fn overlay_only_requires_opt_in_and_a_lockfile() {
     p.cargo("update --overlay-only")
         .with_status(101)
         .with_stderr_data(str![[r#"
-[ERROR] `--overlay-only` requires `-Zoverlay-convention`, `-Zoverlay-tag` or `-Zadvertised-overlay-tag`
+[ERROR] `--overlay-only` requires an unstable overlay flag
 
 "#]])
         .run();
@@ -1567,7 +1567,7 @@ consumer v0.0.0 ([ROOT]/foo)
 }
 
 #[cargo_test]
-fn manual_notice_prefers_a_local_tag_and_keeps_all_flags() {
+fn manual_notice_prefers_a_local_tag_and_keeps_required_flags() {
     let _registry = RegistryBuilder::new().overlay_tag("ubuntu").build();
     mixed_registry();
     let p = consumer("[registries.dummy-registry]\noverlay = 'manual'\noverlay-tag = 'debian'");
@@ -1582,15 +1582,13 @@ fn manual_notice_prefers_a_local_tag_and_keeps_all_flags() {
 [UPDATING] `dummy-registry` index
 [LOCKING] 1 package to highest compatible version
 [NOTE] downstream release v1.2.4-0.debian.1 available for foo v1.2.3
-[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention -Zoverlay-tag -Zadvertised-overlay-tag` to apply downstream releases
+[HELP] run `cargo update -p foo@1.2.3 --overlay-only -Zoverlay-convention -Zadvertised-overlay-tag` to apply downstream releases
 
 "#]])
         .run();
-    p.cargo(
-        "update -p foo@1.2.3 --overlay-only -Zoverlay-convention -Zoverlay-tag -Zadvertised-overlay-tag",
-    )
-    .masquerade_as_nightly_cargo(&flags)
-    .run();
+    p.cargo("update -p foo@1.2.3 --overlay-only -Zoverlay-convention -Zadvertised-overlay-tag")
+        .masquerade_as_nightly_cargo(&flags)
+        .run();
     p.cargo("tree --locked -Zoverlay-convention -Zoverlay-tag -Zadvertised-overlay-tag")
         .masquerade_as_nightly_cargo(&flags)
         .with_stdout_data(str![[r#"

@@ -1255,8 +1255,12 @@ fn parse_gitoxide(
 }
 
 impl CliUnstable {
-    /// Whether Cargo can match overlays, independent of per-source selection.
     pub(crate) fn overlays_enabled(&self) -> bool {
+        self.same_source_overlays() || self.overlay_registry
+    }
+
+    /// Whether a release on the primary source can match against its upstream base.
+    pub(crate) fn same_source_overlays(&self) -> bool {
         self.overlay_convention || self.overlay_tag || self.advertised_overlay_tag
     }
 

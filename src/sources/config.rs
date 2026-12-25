@@ -17,7 +17,18 @@ use crate::sources::{CRATES_IO_REGISTRY, ReplacedSource};
 use crate::util::errors::CargoResult;
 use crate::util::{GlobalContext, IntoUrl};
 use crate::workspace::GitReference;
-use crate::workspace::SourceId;
+use crate::workspace::{SourceId, SourceKind};
+
+/// An `overlay-with` registry supplies downstream releases for crates from another registry.
+#[derive(Clone, Copy)]
+pub(crate) struct OverlayRegistry {
+    /// The `source` recorded in `Cargo.lock` for these releases.
+    pub(crate) id: SourceId,
+    /// Whether Cargo can adopt new overlays automatically.
+    pub(crate) mode: OverlayMode,
+    /// Which overlays qualify, optionally narrowed by a local tag.
+    pub(crate) selection: OverlaySelection,
+}
 
 /// Represents the entire [`[source]` replacement table][1] in Cargo configuration.
 ///
@@ -30,6 +41,8 @@ pub struct SourceConfigMap<'gctx> {
     id2name: HashMap<SourceId, String>,
     /// Mapping of sources to local registries that will be overlaid on them.
     local_overlays: HashMap<SourceId, SourceId>,
+    /// The primary source name and registry selected by `overlay-with`.
+    configured_overlay: Option<(String, OverlayRegistry)>,
     gctx: &'gctx GlobalContext,
 }
 
@@ -106,8 +119,20 @@ impl<'gctx> SourceConfigMap<'gctx> {
         let mut base = SourceConfigMap::empty(gctx)?;
         let sources: Option<HashMap<String, SourceConfigDef>> = gctx.get(["source"])?;
         if let Some(sources) = sources {
-            for (key, value) in sources.into_iter() {
+            let mut overlay = None;
+            for (key, mut value) in sources {
+                if gctx.cli_unstable().overlay_registry
+                    && let Some(target) = value.overlay_with.take()
+                {
+                    anyhow::ensure!(overlay.is_none(), "only one overlay registry is supported");
+                    overlay = Some((key.clone(), target));
+                }
                 base.add_config(key, value)?;
+            }
+            if let Some((primary, target)) = overlay {
+                let provider = base.validate_overlay(&primary, &target)?;
+                let registry = base.overlay_registry(base.cfgs[&primary].id, provider)?;
+                base.configured_overlay = Some((primary, registry));
             }
         }
 
@@ -132,6 +157,7 @@ impl<'gctx> SourceConfigMap<'gctx> {
             cfgs: HashMap::default(),
             id2name: HashMap::default(),
             local_overlays: HashMap::default(),
+            configured_overlay: None,
             gctx,
         };
         base.add(
@@ -171,6 +197,58 @@ impl<'gctx> SourceConfigMap<'gctx> {
     /// Returns the [`GlobalContext`] this source config map is associated with.
     pub fn gctx(&self) -> &'gctx GlobalContext {
         self.gctx
+    }
+
+    // crates.io has distinct Git and sparse source IDs.
+    fn same_registry(a: SourceId, b: SourceId) -> bool {
+        a == b || (a.is_crates_io() && b.is_crates_io())
+    }
+
+    /// Check that the primary and overlay registries use separate sources.
+    fn validate_overlay(&self, primary: &str, target: &str) -> CargoResult<SourceId> {
+        let source = self
+            .cfgs
+            .get(target)
+            .with_context(|| format!("unknown overlay source `{target}` for `source.{primary}`"))?;
+        let id = self.cfgs[primary].id;
+        if !id.is_remote_registry()
+            || !source.id.is_remote_registry()
+            || Self::same_registry(id, source.id)
+        {
+            bail!("use a separate registry for `source.{primary}.overlay-with`");
+        }
+        let (_, upstream) = self.resolve_replacement(primary)?;
+        let (_, provider) = self.resolve_replacement(target)?;
+        anyhow::ensure!(
+            !Self::same_registry(upstream, provider),
+            "overlay registry and primary must use separate sources"
+        );
+        Self::check_overlay_index(source.id, provider)?;
+        Ok(source.id)
+    }
+
+    /// Require an index Cargo can query locally to avoid a request per dependency.
+    fn check_overlay_index(provider: SourceId, mirror: SourceId) -> CargoResult<()> {
+        anyhow::ensure!(
+            !provider.is_sparse()
+                && matches!(
+                    mirror.kind(),
+                    SourceKind::Registry | SourceKind::LocalRegistry | SourceKind::Directory
+                ),
+            "`overlay-with` requires a Git registry index (mirrors may use a Git index, local-registry or directory)"
+        );
+        Ok(())
+    }
+
+    /// Return the overlay registry for this primary registry, if any.
+    pub(crate) fn overlay_provider(&self, id: SourceId) -> Option<OverlayRegistry> {
+        let (name, provider) = self.configured_overlay.as_ref()?;
+        (self.id2name.get(&id)? == name).then_some(*provider)
+    }
+
+    /// Whether any primary registry has an overlay registry.
+    pub(crate) fn has_overlay(&self) -> bool {
+        self.configured_overlay.is_some()
     }
 
     /// Follow `replace-with` to the final source name and ID without loading it.
@@ -218,14 +296,14 @@ impl<'gctx> SourceConfigMap<'gctx> {
         debug!("loading: {}", id);
 
         let Some(orig_name) = self.id2name.get(&id) else {
-            return self.load_with_local_overlay(id);
+            return self.load_with_local_overlay(id, id);
         };
         let (name, new_id) = self.resolve_replacement(orig_name)?;
         if id == new_id && name == orig_name {
-            return self.load_with_local_overlay(id);
+            return self.load_with_local_overlay(id, id);
         }
         let new_id = new_id.with_precise_from(id);
-        let new_src = self.load_with_local_overlay(new_id)?;
+        let new_src = self.load_with_local_overlay(id, new_id)?;
         let old_src = id.load(self.gctx)?;
         if !new_src.supports_checksums() && old_src.supports_checksums() {
             bail!(
@@ -269,12 +347,8 @@ restore the source replacement configuration to continue the build
         Ok(policy.selection)
     }
 
-    fn overlay_policy(&self, id: SourceId, query: OverlayQuery) -> CargoResult<OverlayPolicy> {
+    fn overlay_settings(&self, id: SourceId) -> CargoResult<(Option<OverlayMode>, Option<String>)> {
         let unstable = self.gctx.cli_unstable();
-        if !unstable.overlays_enabled() {
-            return Ok(OverlayPolicy::default());
-        }
-
         let registry = if id.is_crates_io() {
             self.gctx.get(["registries", CRATES_IO_REGISTRY])?
         } else if id.is_remote_registry() {
@@ -287,11 +361,33 @@ restore the source replacement configuration to continue the build
             .and_then(|s| s.overlay)
             .or_else(|| registry.as_ref()?.overlay);
         let tag = source
-            .and_then(|s| s.overlay_tag.as_deref())
-            .or_else(|| registry.as_ref()?.overlay_tag.as_deref())
+            .and_then(|s| s.overlay_tag.clone())
+            .or_else(|| registry?.overlay_tag)
             .filter(|_| unstable.overlay_tag || unstable.advertised_overlay_tag);
 
-        let mode = effective_overlay_mode(mode, tag);
+        Ok((mode, tag))
+    }
+
+    fn overlay_registry(&self, primary: SourceId, id: SourceId) -> CargoResult<OverlayRegistry> {
+        let (mode, tag) = self.overlay_settings(primary)?;
+        Ok(OverlayRegistry {
+            id,
+            mode: mode.unwrap_or(OverlayMode::Auto),
+            selection: match tag {
+                Some(tag) => OverlaySelection::tag(&tag)?,
+                None => OverlaySelection::SharedPrefix,
+            },
+        })
+    }
+
+    fn overlay_policy(&self, id: SourceId, query: OverlayQuery) -> CargoResult<OverlayPolicy> {
+        let unstable = self.gctx.cli_unstable();
+        if !unstable.same_source_overlays() {
+            return Ok(OverlayPolicy::default());
+        }
+
+        let (mode, tag) = self.overlay_settings(id)?;
+        let mode = effective_overlay_mode(mode, tag.as_deref());
 
         match (mode, query) {
             // Manual mode requires an explicit update to adopt overlays.
@@ -304,7 +400,7 @@ restore the source replacement configuration to continue the build
                 match tag {
                     // A local tag takes precedence over the registry's tag.
                     Some(tag) => Ok(OverlayPolicy {
-                        selection: Some(OverlaySelection::tag(tag)?),
+                        selection: Some(OverlaySelection::tag(&tag)?),
                         discover_registry_tag: false,
                     }),
                     None => Ok(OverlayPolicy {
@@ -319,9 +415,26 @@ restore the source replacement configuration to continue the build
         }
     }
 
+    fn automatic_overlay_policy(
+        &self,
+        original: SourceId,
+        id: SourceId,
+    ) -> CargoResult<OverlayPolicy> {
+        // An external registry supplies all automatic overlays for this source,
+        // so ignore any downstream releases in the mirror.
+        if self.overlay_provider(original).is_some() {
+            return Ok(OverlayPolicy::default());
+        }
+        self.overlay_policy(id, OverlayQuery::AutoSelect)
+    }
+
     /// Gets the [`Source`] for a given [`SourceId`] without performing any source replacement.
-    fn load_with_local_overlay(&self, id: SourceId) -> CargoResult<Box<dyn Source + 'gctx>> {
-        let policy = self.overlay_policy(id, OverlayQuery::AutoSelect)?;
+    fn load_with_local_overlay(
+        &self,
+        original: SourceId,
+        id: SourceId,
+    ) -> CargoResult<Box<dyn Source + 'gctx>> {
+        let policy = self.automatic_overlay_policy(original, id)?;
         let src = id.load_with_overlay_policy(self.gctx, policy)?;
         if let Some(overlay_id) = self.local_overlays.get(&id) {
             let overlay = overlay_id.load(self.gctx())?;

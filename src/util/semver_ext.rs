@@ -68,8 +68,13 @@ pub(crate) fn overlay_suffix(patch: u64, pre: &Prerelease) -> Option<&str> {
         .filter(|tag| has_overlay_label(tag))
 }
 
+fn is_overlay_comparator(c: &Comparator) -> bool {
+    c.patch
+        .is_some_and(|patch| overlay_suffix(patch, &c.pre).is_some())
+}
+
 /// A stable x.y.z release is overlaid as `x.y.(z + 1)-0.<letters>[.*]`.
-fn upstream_version(version: &Version) -> Version {
+pub(crate) fn upstream_version(version: &Version) -> Version {
     if is_overlay(version) {
         Version::new(version.major, version.minor, version.patch - 1)
     } else {
@@ -143,6 +148,14 @@ impl OptVersionReq {
         OptVersionReq::Locked(version.clone(), version.to_exact_req())
     }
 
+    /// Whether the manifest explicitly pins a single downstream release.
+    pub(crate) fn is_overlay_pin(&self) -> bool {
+        let Self::Req(req) = self else {
+            return false;
+        };
+        matches!(req.comparators.as_slice(), [c] if c.op == Op::Exact && is_overlay_comparator(c))
+    }
+
     pub fn is_exact(&self) -> bool {
         match self {
             OptVersionReq::Any => false,
@@ -212,10 +225,7 @@ impl OptVersionReq {
                 VersionReqMatchMode::Default => req.matches(version),
                 VersionReqMatchMode::Overlay
                     if is_overlay(version)
-                        && !req.comparators.iter().any(|c| {
-                            c.patch
-                                .is_some_and(|patch| overlay_suffix(patch, &c.pre).is_some())
-                        }) =>
+                        && !req.comparators.iter().any(is_overlay_comparator) =>
                 {
                     req.matches(&upstream_version(version))
                 }

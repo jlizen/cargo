@@ -38,6 +38,11 @@ pub fn cli() -> Command {
                 .value_name("PRECISE")
                 .requires("package-group"),
         )
+        .arg(
+            flag("overlay-only", "Only apply overlays to locked versions")
+                .hide(true)
+                .conflicts_with_all(["precise", "workspace"]),
+        )
         .arg_silent_suggestion()
         .arg(
             flag("workspace", "Only update the workspace packages")
@@ -80,6 +85,7 @@ pub fn exec(gctx: &mut GlobalContext, args: &ArgMatches) -> CliResult {
         to_update,
         dry_run: args.dry_run(),
         workspace: args.flag("workspace"),
+        overlay_only: args.flag("overlay-only"),
         gctx,
     };
 

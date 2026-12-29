@@ -75,6 +75,7 @@ Each new feature described below should explain how to use it.
     * [direct-minimal-versions](#direct-minimal-versions) — Forces the resolver to use the lowest compatible version instead of the highest.
     * [public-dependency](#public-dependency) --- Allows dependencies to be classified as either public or private.
     * [msrv-policy](#msrv-policy) --- MSRV-aware resolver and version selection
+    * [overlay-convention](#overlay-convention) --- Select overlays by prerelease prefix.
     * [prerelease](#prerelease) --- Allows pre-release versions to be selected with `update --precise`
     * [sbom](#sbom) --- Generates SBOM pre-cursor files for compiled artifacts
     * [feature-unification](#feature-unification) --- Enable new feature unification modes in workspaces
@@ -460,6 +461,43 @@ Without the flag, Cargo considers `0.1.2-pre.0` incompatible with `0.1.1` again
 and may either downgrade `my-dependency` back to `0.1.1` or fail with a resolution error.
 
 The same pre-release matching also applies when matching `[patch]` entries against dependency requirements.
+
+## overlay-convention
+
+```toml
+# .cargo/config.toml
+[source.crates-io]
+replace-with = "distribution"
+
+[source.distribution]
+directory = "vendor"
+overlay = "auto"
+```
+
+`-Zoverlay-convention` enables [prerelease matching](#prerelease). With `overlay = "auto"`,
+Cargo considers overlays from that source or named registry. An overlay uses
+the next patch number and `-0.` followed by a label of ASCII letters.
+Additional dotted identifiers follow SemVer prerelease rules.
+
+Suppose `vendor` contains `foo` version `1.2.3` and its overlay
+`1.2.4-0.acme.1`. With `foo = "1.2.3"` and no lockfile,
+Cargo selects the overlay.
+
+### Exact version requirements {#overlay-exact-version-requirements}
+
+`foo = "=1.2.3"` accepts both `1.2.3` and eligible overlays for that version.
+Use `foo = "=1.2.4-0.acme.1"` to require that specific revision.
+
+### Updating with overlays
+
+In the default `"manual"` mode, `cargo update -Zoverlay-convention` keeps the locked
+overlay eligible and can select a newer stable release. It won't automatically
+adopt a later overlay revision.
+
+In either mode, `cargo update -Zoverlay-convention --overlay-only` applies overlays to
+versions in an existing `Cargo.lock`. Cargo can add or upgrade dependencies
+when an overlay requires it. Use `-p foo` to select overlays for `foo` alone,
+or `-p foo --recursive` to include its dependencies.
 
 ## sbom
 * Tracking Issue: [#13709](https://github.com/rust-lang/cargo/pull/13709)

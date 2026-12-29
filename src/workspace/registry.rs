@@ -19,15 +19,16 @@ use itertools::Itertools;
 use tracing::{debug, trace};
 use url::Url;
 
+use crate::context::OverlayMode;
 use crate::sources::IndexSummary;
 use crate::sources::config::SourceConfigMap;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::sources::source::SourceMap;
-use crate::util::VersionReqMatchMode;
 use crate::util::errors::CargoResult;
 use crate::util::interning::InternedString;
 use crate::util::{CanonicalUrl, GlobalContext};
+use crate::util::{OptVersionReq, VersionReqMatchMode, is_overlay, is_overlay_update};
 use crate::workspace::{Dependency, PackageId, PackageSet, Patch, SourceId, Summary};
 
 /// An abstraction provides a set of methods for querying source information
@@ -109,6 +110,8 @@ pub struct PackageRegistry<'gctx> {
     /// This is constructed via [`PackageRegistry::register_lock`].
     /// See also [`LockedMap`].
     locked: LockedMap,
+    /// How to handle previous versions of dependencies unlocked for an update.
+    overlay_updates: OverlayUpdates,
     source_config: SourceConfigMap<'gctx>,
 
     /// Patches registered during calls to [`PackageRegistry::patch`].
@@ -150,6 +153,42 @@ type LockedMap = HashMap<
     // dependencies that the first element has.
     Vec<(PackageId, Vec<PackageId>)>,
 >;
+
+/// How an update uses the previous lockfile when querying for overlays.
+enum OverlayUpdates {
+    /// Use ordinary resolution, including any overlays the source selects automatically.
+    Normal,
+    /// Keep locked overlays eligible alongside ordinary update candidates.
+    Retain(PreviousVersions),
+    /// When a locked version matches, allow only it and newer overlays of its base.
+    OverlayOnly(PreviousVersions),
+}
+
+/// Versions from the previous lockfile, grouped by source and name.
+struct PreviousVersions(HashMap<(SourceId, InternedString), Vec<PackageId>>);
+
+impl PreviousVersions {
+    fn new(ids: impl Iterator<Item = PackageId>) -> Self {
+        let mut versions = HashMap::default();
+        for id in ids {
+            versions
+                .entry((id.source_id(), id.name()))
+                .or_insert_with(Vec::new)
+                .push(id);
+        }
+        Self(versions)
+    }
+
+    /// Return previous versions only for exact queries on unlocked dependencies.
+    fn for_query(&self, dep: &Dependency, kind: QueryKind) -> Option<&[PackageId]> {
+        if kind != QueryKind::Exact || dep.is_locked() {
+            return None;
+        }
+        self.0
+            .get(&(dep.source_id(), dep.package_name()))
+            .map(Vec::as_slice)
+    }
+}
 
 /// Kinds of sources a [`PackageRegistry`] has loaded.
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -202,6 +241,7 @@ impl<'gctx> PackageRegistry<'gctx> {
             overrides: RefCell::new(Vec::new()),
             source_ids: RefCell::new(HashMap::default()),
             locked: HashMap::default(),
+            overlay_updates: OverlayUpdates::Normal,
             source_config,
             patches: HashMap::default(),
             patches_locked: false,
@@ -281,6 +321,16 @@ impl<'gctx> PackageRegistry<'gctx> {
     pub fn add_override(&mut self, source: Box<dyn Source + 'gctx>) {
         self.overrides.borrow_mut().push(source.source_id());
         self.add_source(source, Kind::Override);
+    }
+
+    /// Record the locked versions of packages targeted by `cargo update --overlay-only`.
+    pub(crate) fn restrict_to_overlays(&mut self, ids: impl Iterator<Item = PackageId>) {
+        self.overlay_updates = OverlayUpdates::OverlayOnly(PreviousVersions::new(ids));
+    }
+
+    /// Keep previously selected overlays eligible without locking them.
+    pub(crate) fn retain_overlays(&mut self, ids: impl Iterator<Item = PackageId>) {
+        self.overlay_updates = OverlayUpdates::Retain(PreviousVersions::new(ids));
     }
 
     /// remove all residual state from previous lock files.
@@ -555,6 +605,133 @@ impl<'gctx> PackageRegistry<'gctx> {
         Ok(())
     }
 
+    /// Identify releases selected automatically or by `--overlay-only`.
+    pub(crate) fn selected_overlay(&self, id: PackageId) -> bool {
+        if !self.gctx.cli_unstable().overlay_convention
+            || !is_overlay(id.version())
+            || !id.source_id().is_registry()
+        {
+            return false;
+        }
+        if matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_)) {
+            return true;
+        }
+        let sources = self.sources.borrow();
+        let Some(source) = sources.get(id.source_id()) else {
+            return false;
+        };
+        matches!(
+            self.source_config.overlay_mode(source.replaced_source_id()),
+            Ok(OverlayMode::Auto)
+        )
+    }
+
+    /// Collect downstream releases from the alternatives already
+    /// queried for the lockfile report.
+    pub(crate) fn available_overlays(
+        &self,
+        id: PackageId,
+        alternatives: &mut Vec<IndexSummary>,
+    ) -> Option<(PackageId, Vec<PackageId>)> {
+        if !self.gctx.cli_unstable().overlay_convention
+            || matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_))
+        {
+            return None;
+        }
+
+        let is_update = |entry: &IndexSummary| {
+            let candidate = entry.package_id();
+            matches!(entry, IndexSummary::Candidate(_))
+                && candidate.source_id() == id.source_id()
+                && candidate.version() != id.version()
+                && is_overlay_update(candidate.version(), id.version())
+        };
+        // Only look up the source policy when there is an overlay to report.
+        if !alternatives.iter().any(is_update) {
+            return None;
+        }
+        let sources = self.sources.borrow();
+        let source = sources.get(id.source_id())?;
+        let mode = self
+            .source_config
+            .overlay_mode(source.replaced_source_id())
+            .ok()?;
+        if mode != OverlayMode::Manual {
+            return None;
+        }
+
+        // Report overlays separately so they don't also count as "behind latest".
+        let candidates = alternatives
+            .extract_if(.., |entry| is_update(entry))
+            .map(|entry| entry.package_id())
+            .collect();
+        Some((id, candidates))
+    }
+
+    /// Query for locked versions and newer overlays of their upstream bases.
+    async fn query_overlays(
+        source: &dyn Source,
+        dep: &Dependency,
+        previous: &[PackageId],
+        f: &mut dyn FnMut(IndexSummary),
+    ) -> CargoResult<()> {
+        let mode = VersionReqMatchMode::Overlay;
+        // Resolve normally if an overlay requires a version absent from the lockfile.
+        if !previous.iter().any(|&locked| dep.matches_id(locked, mode)) {
+            return query_with_context(source, dep, QueryKind::Exact, f).await;
+        }
+
+        // Query each range separately so the index can skip parsing unrelated versions.
+        let mut query = dep.clone();
+        let mut seen = HashSet::default();
+        for locked in previous {
+            query.set_version_req(OptVersionReq::overlay_candidates(locked.version()));
+            query_with_context(source, &query, QueryKind::Exact, &mut |summary| {
+                let id = summary.package_id();
+                if !dep.matches_id(id, mode) || !is_overlay_update(id.version(), locked.version()) {
+                    return;
+                }
+                // Skip candidates already returned by another range.
+                // With one locked version, avoid allocating `seen` entirely.
+                if previous.len() > 1 && !seen.insert(id) {
+                    return;
+                }
+                f(summary);
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Include compatible locked overlays omitted by the ordinary dependency query.
+    async fn query_with_locked_overlays(
+        &self,
+        source: &dyn Source,
+        dep: &Dependency,
+        locked_overlays: &[PackageId],
+        f: &mut dyn FnMut(IndexSummary),
+    ) -> CargoResult<()> {
+        // Avoid querying overlays already returned by the source.
+        let mut missing = locked_overlays.to_vec();
+        query_with_context(source, dep, QueryKind::Exact, &mut |summary| {
+            missing.retain(|id| *id != summary.package_id());
+            f(summary);
+        })
+        .await?;
+
+        let mode = self.gctx.version_req_match_mode();
+        for id in missing {
+            if !dep.matches_id(id, mode) {
+                continue;
+            }
+
+            let mut exact = dep.clone();
+            exact.lock_to(id, mode);
+            query_with_context(source, &exact, QueryKind::Exact, f).await?;
+        }
+        Ok(())
+    }
+
     /// Queries path overrides from this registry.
     async fn query_overrides(&self, dep: &Dependency) -> CargoResult<Option<Summary>> {
         let overrides = self.overrides.borrow().clone();
@@ -721,25 +898,6 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                 )
             })?;
 
-        // Helper function to add context for query errors.
-        async fn query_with_context(
-            source: &dyn Source,
-            dep: &Dependency,
-            kind: QueryKind,
-            f: &mut dyn FnMut(IndexSummary),
-        ) -> CargoResult<()> {
-            source
-                .query(dep, kind, f)
-                .await
-                .with_context(|| format!("unable to update {}", source.source_id()))
-                .with_context(|| {
-                    format!(
-                        "failed to load source for dependency `{}`",
-                        dep.package_name()
-                    )
-                })
-        }
-
         let source = self.sources.borrow().get(dep.source_id()).cloned();
         match (override_summary, source) {
             (Some(_), None) => {
@@ -773,7 +931,21 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                         summary.map_summary(|summary| lock(locked, all_patches, summary, mode));
                     f(summary)
                 };
-                return query_with_context(&*source, dep, kind, callback).await;
+                return match &self.overlay_updates {
+                    OverlayUpdates::Retain(map) if let Some(ids) = map.for_query(dep, kind) => {
+                        self.query_with_locked_overlays(&*source, dep, ids, callback)
+                            .await
+                    }
+                    OverlayUpdates::OverlayOnly(map) if let Some(ids) = map.for_query(dep, kind) => {
+                        Self::query_overlays(&*source, dep, ids, callback).await
+                    }
+                    OverlayUpdates::Normal
+                    // No previous version applies to this query.
+                    | OverlayUpdates::Retain(_)
+                    | OverlayUpdates::OverlayOnly(_) => {
+                        query_with_context(&*source, dep, kind, callback).await
+                    }
+                };
             }
 
             // If we have an override summary then we query the source to sanity check its results.
@@ -825,6 +997,25 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
             None => false,
         }
     }
+}
+
+// Helper function to add context for query errors.
+async fn query_with_context(
+    source: &dyn Source,
+    dep: &Dependency,
+    kind: QueryKind,
+    f: &mut dyn FnMut(IndexSummary),
+) -> CargoResult<()> {
+    source
+        .query(dep, kind, f)
+        .await
+        .with_context(|| format!("unable to update {}", source.source_id()))
+        .with_context(|| {
+            format!(
+                "failed to load source for dependency `{}`",
+                dep.package_name()
+            )
+        })
 }
 
 /// See [`PackageRegistry::lock`].

@@ -53,7 +53,9 @@ pub fn generate_lockfile(ws: &Workspace<'_>) -> CargoResult<()> {
 
 pub fn update_lockfile(ws: &Workspace<'_>, opts: &UpdateOptions<'_>) -> CargoResult<()> {
     if opts.overlay_only && !opts.gctx.cli_unstable().overlays_enabled() {
-        anyhow::bail!("`--overlay-only` requires `-Zoverlay-convention` or `-Zoverlay-tag`")
+        anyhow::bail!(
+            "`--overlay-only` requires `-Zoverlay-convention`, `-Zoverlay-tag` or `-Zadvertised-overlay-tag`"
+        )
     }
     if opts.recursive && opts.precise.is_some() {
         anyhow::bail!("cannot specify both recursive and precise simultaneously")
@@ -564,6 +566,9 @@ fn report_overlays(
     }
     if unstable.overlay_tag {
         command.push_str(" -Zoverlay-tag");
+    }
+    if unstable.advertised_overlay_tag {
+        command.push_str(" -Zadvertised-overlay-tag");
     }
     report.push(Group::with_title(Level::HELP.secondary_title(format!(
         "run `{command}` to apply downstream releases"

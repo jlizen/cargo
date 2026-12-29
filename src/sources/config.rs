@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::context::{self, OptValue, OverlayMode, SourceConfigDef};
 use crate::sources::overlay::DependencyConfusionThreatOverlaySource;
+use crate::sources::registry::RegistryConfig;
 use crate::sources::source::{OverlaySelection, Source};
 use crate::sources::{CRATES_IO_REGISTRY, ReplacedSource};
 use crate::util::errors::CargoResult;
@@ -74,6 +75,28 @@ pub(crate) enum OverlayQuery {
     UpdateLocked,
     /// Suggest releases that a manual update could apply with `--overlay-only`.
     Suggest,
+}
+
+/// How a source selects overlays before reading the registry's `config.json`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct OverlayPolicy {
+    /// Selection derived from consumer configuration.
+    pub(crate) selection: Option<OverlaySelection>,
+    /// Whether to look up the registry's advertised overlay tag.
+    pub(super) discover_registry_tag: bool,
+}
+
+impl OverlayPolicy {
+    /// Use the advertised tag when present, falling back to the local selection.
+    pub(super) fn resolve(
+        self,
+        config: Option<RegistryConfig>,
+    ) -> CargoResult<Option<OverlaySelection>> {
+        match config.and_then(|c| c.overlay_tag) {
+            Some(tag) => OverlaySelection::tag(&tag).map(Some),
+            None => Ok(self.selection),
+        }
+    }
 }
 
 impl<'gctx> SourceConfigMap<'gctx> {
@@ -229,22 +252,22 @@ restore the source replacement configuration to continue the build
     }
 
     /// Check overlay eligibility using the source that supplies the packages.
-    pub(crate) fn resolve_overlay_selection(
+    pub(crate) async fn resolve_overlay_selection(
         &self,
         source: &dyn Source,
         query: OverlayQuery,
     ) -> CargoResult<Option<OverlaySelection>> {
-        self.overlay_selection(source.replaced_source_id(), query)
+        let policy = self.overlay_policy(source.replaced_source_id(), query)?;
+        if policy.discover_registry_tag {
+            return policy.resolve(source.registry_config().await?);
+        }
+        Ok(policy.selection)
     }
 
-    fn overlay_selection(
-        &self,
-        id: SourceId,
-        query: OverlayQuery,
-    ) -> CargoResult<Option<OverlaySelection>> {
+    fn overlay_policy(&self, id: SourceId, query: OverlayQuery) -> CargoResult<OverlayPolicy> {
         let unstable = self.gctx.cli_unstable();
         if !unstable.overlays_enabled() {
-            return Ok(None);
+            return Ok(OverlayPolicy::default());
         }
 
         let registry = if id.is_crates_io() {
@@ -261,24 +284,31 @@ restore the source replacement configuration to continue the build
         let tag = source
             .and_then(|s| s.overlay_tag.as_deref())
             .or_else(|| registry.as_ref()?.overlay_tag.as_deref())
-            .filter(|_| unstable.overlay_tag);
+            .filter(|_| unstable.overlay_tag || unstable.advertised_overlay_tag);
 
         let mode = effective_overlay_mode(mode, tag);
 
         match (mode, query) {
             // Manual mode requires an explicit update to adopt overlays.
-            (OverlayMode::Manual, OverlayQuery::AutoSelect) => Ok(None),
+            (OverlayMode::Manual, OverlayQuery::AutoSelect) => Ok(OverlayPolicy::default()),
             // Automatic resolution already considered available overlays.
-            (OverlayMode::Auto, OverlayQuery::Suggest) => Ok(None),
+            (OverlayMode::Auto, OverlayQuery::Suggest) => Ok(OverlayPolicy::default()),
             // Check for overlays, filtering by tag when one applies.
             (OverlayMode::Manual, OverlayQuery::UpdateLocked | OverlayQuery::Suggest)
             | (OverlayMode::Auto, OverlayQuery::AutoSelect | OverlayQuery::UpdateLocked) => {
                 match tag {
-                    Some(tag) => OverlaySelection::tag(tag).map(Some),
-                    // Only `-Zoverlay-convention` enables the shared prefix without a tag.
-                    None => Ok(unstable
-                        .overlay_convention
-                        .then_some(OverlaySelection::SharedPrefix)),
+                    // A local tag takes precedence over the registry's tag.
+                    Some(tag) => Ok(OverlayPolicy {
+                        selection: Some(OverlaySelection::tag(tag)?),
+                        discover_registry_tag: false,
+                    }),
+                    None => Ok(OverlayPolicy {
+                        selection: unstable
+                            .overlay_convention
+                            .then_some(OverlaySelection::SharedPrefix),
+                        discover_registry_tag: unstable.advertised_overlay_tag
+                            && id.is_remote_registry(),
+                    }),
                 }
             }
         }
@@ -286,8 +316,8 @@ restore the source replacement configuration to continue the build
 
     /// Gets the [`Source`] for a given [`SourceId`] without performing any source replacement.
     fn load_with_local_overlay(&self, id: SourceId) -> CargoResult<Box<dyn Source + 'gctx>> {
-        let selection = self.overlay_selection(id, OverlayQuery::AutoSelect)?;
-        let src = id.load_with_overlay_selection(self.gctx, selection)?;
+        let policy = self.overlay_policy(id, OverlayQuery::AutoSelect)?;
+        let src = id.load_with_overlay_policy(self.gctx, policy)?;
         if let Some(overlay_id) = self.local_overlays.get(&id) {
             let overlay = overlay_id.load(self.gctx())?;
             Ok(Box::new(DependencyConfusionThreatOverlaySource::new(

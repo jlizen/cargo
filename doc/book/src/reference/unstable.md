@@ -530,6 +530,28 @@ index = "sparse+https://registry.example/"
 overlay-tag = "acme"
 ```
 
+#### advertised-overlay-tag
+
+The registry advertises a tag in `config.json`. This flag also enables
+[`-Zoverlay-tag`](#overlay-tag).
+
+```json
+{
+  "dl": "https://registry.example/crates",
+  "overlay-tag": "acme"
+}
+```
+
+The default is [`manual`](#updating-with-overlays). To adopt overlays
+automatically, set `overlay = "auto"` on the upstream registry.
+
+```toml
+# .cargo/config.toml
+[registries.example]
+index = "sparse+https://registry.example/"
+overlay = "auto"
+```
+
 ### Precedence when combining overlay flags {#selection-precedence}
 
 For each source, Cargo uses the first applicable row.
@@ -537,6 +559,7 @@ For each source, Cargo uses the first applicable row.
 | Flag | Eligible overlays |
 | --- | --- |
 | [`-Zoverlay-tag`](#overlay-tag) | Releases matching the local `overlay-tag` |
+| [`-Zadvertised-overlay-tag`](#advertised-overlay-tag) | Releases matching the advertised `overlay-tag` |
 | [`-Zoverlay-convention`](#overlay-convention) | Any overlay label |
 
 Without a tag, updates require [`-Zoverlay-convention`](#overlay-convention)

@@ -630,10 +630,12 @@ impl<'gctx> PackageRegistry<'gctx> {
         let sources = self.sources.borrow();
         let source = sources.get(id.source_id())?;
         // Leave tag errors to commands that actually select downstream releases.
-        self.source_config
-            .resolve_overlay_selection(source.as_ref(), query)
-            .ok()
-            .flatten()
+        crate::util::block_on(
+            self.source_config
+                .resolve_overlay_selection(source.as_ref(), query),
+        )
+        .ok()
+        .flatten()
     }
 
     /// Collect downstream releases from the alternatives already
@@ -688,7 +690,8 @@ impl<'gctx> PackageRegistry<'gctx> {
 
         let selection = self
             .source_config
-            .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)?;
+            .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)
+            .await?;
         // Query each range separately so the index can skip parsing unrelated versions.
         let mut query = dep.clone();
         let mut seen = HashSet::default();
@@ -733,7 +736,8 @@ impl<'gctx> PackageRegistry<'gctx> {
         if !missing.is_empty() {
             let selection = self
                 .source_config
-                .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)?;
+                .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)
+                .await?;
             missing.retain(|id| selection.is_some_and(|s| s.matches(id.version())));
         }
 

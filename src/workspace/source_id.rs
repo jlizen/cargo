@@ -14,8 +14,9 @@ use tracing::trace;
 use url::Url;
 
 use crate::context;
+use crate::sources::config::OverlayPolicy;
 use crate::sources::registry::CRATES_IO_HTTP_INDEX;
-use crate::sources::source::{OverlaySelection, Source};
+use crate::sources::source::Source;
 use crate::sources::{
     BuiltinSource, CRATES_IO_DOMAIN, CRATES_IO_INDEX, CRATES_IO_REGISTRY, DirectorySource,
 };
@@ -407,14 +408,14 @@ impl SourceId {
 
     /// Creates an implementation of `Source` corresponding to this ID.
     pub fn load<'a>(self, gctx: &'a GlobalContext) -> CargoResult<Box<dyn Source + 'a>> {
-        self.load_with_overlay_selection(gctx, None)
+        self.load_with_overlay_policy(gctx, OverlayPolicy::default())
     }
 
     /// Like [`Self::load`], with the overlay settings for this source.
-    pub(crate) fn load_with_overlay_selection<'a>(
+    pub(crate) fn load_with_overlay_policy<'a>(
         self,
         gctx: &'a GlobalContext,
-        overlay: Option<OverlaySelection>,
+        overlay: OverlayPolicy,
     ) -> CargoResult<Box<dyn Source + 'a>> {
         trace!("loading SourceId; {}", self);
         match self.inner.kind {
@@ -432,7 +433,7 @@ impl SourceId {
             }
             SourceKind::Builtin => Ok(Box::new(BuiltinSource::new(self)?)),
             SourceKind::Registry | SourceKind::SparseRegistry => Ok(Box::new(
-                RegistrySource::remote(self, gctx)?.with_overlay_selection(overlay),
+                RegistrySource::remote(self, gctx)?.with_overlay_policy(overlay),
             )),
             SourceKind::LocalRegistry => {
                 let path = self
@@ -441,7 +442,7 @@ impl SourceId {
                     .to_file_path()
                     .expect("path sources cannot be remote");
                 Ok(Box::new(
-                    RegistrySource::local(self, &path, gctx).with_overlay_selection(overlay),
+                    RegistrySource::local(self, &path, gctx).with_overlay_policy(overlay),
                 ))
             }
             SourceKind::Directory => {
@@ -451,7 +452,8 @@ impl SourceId {
                     .to_file_path()
                     .expect("path sources cannot be remote");
                 Ok(Box::new(
-                    DirectorySource::new(&path, self, gctx).with_overlay_selection(overlay),
+                    DirectorySource::new(&path, self, gctx)
+                        .with_overlay_selection(overlay.selection),
                 ))
             }
         }

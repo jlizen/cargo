@@ -341,6 +341,10 @@ pub struct RegistryConfig {
     /// [RFC 3139]: https://rust-lang.github.io/rfcs/3139-cargo-alternative-registry-auth.html
     #[serde(default)]
     pub auth_required: bool,
+
+    /// The registry’s prerelease tag for downstream releases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_tag: Option<String>,
 }
 
 impl RegistryConfig {

@@ -317,6 +317,8 @@ pub struct SourceConfigDef {
     pub local_registry: Option<ConfigRootRelativePath>,
     /// Whether Cargo selects overlays automatically.
     pub overlay: Option<OverlayMode>,
+    /// The tag that follows `0.` in eligible overlay versions.
+    pub overlay_tag: Option<String>,
     /// A git source. Value is a URL.
     pub git: OptValue<String>,
     /// The git branch.
@@ -1108,6 +1110,8 @@ pub struct RegistryConfig {
     pub min_publish_age: Option<String>,
     /// Whether Cargo selects overlays automatically.
     pub overlay: Option<OverlayMode>,
+    /// The tag that follows `0.` in eligible overlay versions.
+    pub overlay_tag: Option<String>,
     #[serde(rename = "protocol")]
     _protocol: Option<String>,
 }
@@ -1143,6 +1147,7 @@ impl GlobalRegistryConfig {
             // `min-publish-age` is per-registry config only.
             min_publish_age: None,
             overlay: None,
+            overlay_tag: None,
             _protocol: None,
         }
     }

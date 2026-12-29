@@ -899,6 +899,7 @@ unstable_cli_options!(
     next_lockfile_bump: bool,
     no_index_update: bool = ("Do not update the registry index even if the cache is outdated"),
     overlay_convention: bool = ("Select overlays by the -0. naming convention"),
+    overlay_tag: bool = ("Select overlays by a configured tag"),
     panic_abort_tests: bool = ("Enable support to run tests with -Cpanic=abort"),
     panic_immediate_abort: bool = ("Enable setting `panic = \"immediate-abort\"` in profiles"),
     prerelease: bool = ("Allow selecting pre-release versions with `update --precise`"),
@@ -1252,6 +1253,11 @@ fn parse_gitoxide(
 }
 
 impl CliUnstable {
+    /// Whether Cargo can match overlays, independent of per-source selection.
+    pub(crate) fn overlays_enabled(&self) -> bool {
+        self.overlay_convention || self.overlay_tag
+    }
+
     /// Parses `-Z` flags from the command line, and returns messages that warn
     /// if any flag has already been stabilized.
     pub fn parse(
@@ -1462,6 +1468,7 @@ impl CliUnstable {
             "mtime-on-use" => self.mtime_on_use = parse_empty(k, v)?,
             "no-index-update" => self.no_index_update = parse_empty(k, v)?,
             "overlay-convention" => self.overlay_convention = parse_empty(k, v)?,
+            "overlay-tag" => self.overlay_tag = parse_empty(k, v)?,
             "panic-abort-tests" => self.panic_abort_tests = parse_empty(k, v)?,
             "prerelease" => self.prerelease = parse_empty(k, v)?,
             "public-dependency" => self.public_dependency = parse_empty(k, v)?,

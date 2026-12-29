@@ -1466,6 +1466,13 @@
             }
           ]
         },
+        "overlay-tag": {
+          "description": "The tag that follows `0.` in eligible overlay versions.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "protocol": {
           "type": [
             "string",
@@ -1665,6 +1672,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "overlay-tag": {
+          "description": "The tag that follows `0.` in eligible overlay versions.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "git": {

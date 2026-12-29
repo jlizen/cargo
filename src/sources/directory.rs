@@ -7,10 +7,10 @@ use cargo_util::collections::HashMap;
 use cargo_util::{Sha256, paths};
 use serde::Deserialize;
 
-use crate::context::OverlayMode;
 use crate::sources::IndexSummary;
 use crate::sources::PathSource;
 use crate::sources::source::MaybePackage;
+use crate::sources::source::OverlaySelection;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::sources::source::overlay_version_req_mode;
@@ -61,7 +61,7 @@ pub struct DirectorySource<'gctx> {
     /// The unique identifier of this source.
     source_id: SourceId,
     /// Which vendored overlays Cargo can select automatically.
-    overlay_mode: OverlayMode,
+    overlay_selection: Option<OverlaySelection>,
     /// The root path of this source.
     root: PathBuf,
     /// Packages that this sources has discovered.
@@ -86,15 +86,15 @@ impl<'gctx> DirectorySource<'gctx> {
     pub fn new(path: &Path, id: SourceId, gctx: &'gctx GlobalContext) -> DirectorySource<'gctx> {
         DirectorySource {
             source_id: id,
-            overlay_mode: OverlayMode::default(),
+            overlay_selection: None,
             root: path.to_path_buf(),
             packages: OnceCell::new(),
             gctx,
         }
     }
 
-    pub(crate) fn with_overlay_mode(mut self, overlay_mode: OverlayMode) -> Self {
-        self.overlay_mode = overlay_mode;
+    pub(crate) fn with_overlay_selection(mut self, selection: Option<OverlaySelection>) -> Self {
+        self.overlay_selection = selection;
         self
     }
 
@@ -196,7 +196,7 @@ impl<'gctx> Source for DirectorySource<'gctx> {
         let matches = packages.filter(|pkg| match kind {
             QueryKind::AlternativeNames => true,
             QueryKind::Exact | QueryKind::RejectedVersions | QueryKind::Normalized => {
-                let mode = overlay_version_req_mode(pkg.version(), self.overlay_mode);
+                let mode = overlay_version_req_mode(pkg.version(), self.overlay_selection);
                 dep.matches(pkg.summary(), mode)
             }
         });

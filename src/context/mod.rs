@@ -1451,7 +1451,7 @@ impl GlobalContext {
     /// Once stabilized,
     /// this always returns [`VersionReqMatchMode::Prerelease`] (or remove and inline).
     pub fn version_req_match_mode(&self) -> VersionReqMatchMode {
-        if self.cli_unstable().overlay_convention {
+        if self.cli_unstable().overlays_enabled() {
             VersionReqMatchMode::Overlay
         } else if self.cli_unstable().prerelease {
             VersionReqMatchMode::Prerelease

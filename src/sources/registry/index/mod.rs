@@ -36,8 +36,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::context::OverlayMode;
 use crate::sources::registry::{LoadResponse, RegistryData};
+use crate::sources::source::OverlaySelection;
 use crate::sources::source::overlay_version_req_mode;
 use crate::util::IntoUrl;
 use crate::util::interning::InternedString;
@@ -71,7 +71,7 @@ const INDEX_V_MAX: u32 = 2;
 /// [`HttpRegistry`]: super::http_remote::HttpRegistry
 pub struct RegistryIndex<'gctx> {
     /// Which overlays Cargo can select automatically from this index.
-    pub(super) overlay_mode: OverlayMode,
+    pub(super) overlay_selection: Option<OverlaySelection>,
     source_id: SourceId,
     /// Root directory of the index for the registry.
     path: Filesystem,
@@ -268,7 +268,7 @@ impl<'gctx> RegistryIndex<'gctx> {
         gctx: &'gctx GlobalContext,
     ) -> RegistryIndex<'gctx> {
         RegistryIndex {
-            overlay_mode: OverlayMode::default(),
+            overlay_selection: None,
             source_id,
             path: path.clone(),
             summaries_cache: RefCell::new(HashMap::default()),
@@ -337,7 +337,7 @@ impl<'gctx> RegistryIndex<'gctx> {
             fn next(&mut self) -> Option<Self::Item> {
                 while let Some((v, summary)) = self.summaries.versions.get(self.i) {
                     self.i += 1;
-                    let mode = overlay_version_req_mode(v, self.index.overlay_mode);
+                    let mode = overlay_version_req_mode(v, self.index.overlay_selection);
                     if self.req.matches(v, mode) {
                         match summary.borrow_mut().parse(
                             &self.summaries.raw_data,

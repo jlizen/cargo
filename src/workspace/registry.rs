@@ -19,9 +19,9 @@ use itertools::Itertools;
 use tracing::{debug, trace};
 use url::Url;
 
-use crate::context::OverlayMode;
 use crate::sources::IndexSummary;
-use crate::sources::config::SourceConfigMap;
+use crate::sources::config::{OverlayQuery, SourceConfigMap};
+use crate::sources::source::OverlaySelection;
 use crate::sources::source::QueryKind;
 use crate::sources::source::Source;
 use crate::sources::source::SourceMap;
@@ -607,23 +607,33 @@ impl<'gctx> PackageRegistry<'gctx> {
 
     /// Identify releases selected automatically or by `--overlay-only`.
     pub(crate) fn selected_overlay(&self, id: PackageId) -> bool {
-        if !self.gctx.cli_unstable().overlay_convention
+        if !self.gctx.cli_unstable().overlays_enabled()
             || !is_overlay(id.version())
             || !id.source_id().is_registry()
         {
             return false;
         }
-        if matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_)) {
-            return true;
-        }
-        let sources = self.sources.borrow();
-        let Some(source) = sources.get(id.source_id()) else {
-            return false;
+        let query = if matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_)) {
+            OverlayQuery::UpdateLocked
+        } else {
+            OverlayQuery::AutoSelect
         };
-        matches!(
-            self.source_config.overlay_mode(source.replaced_source_id()),
-            Ok(OverlayMode::Auto)
-        )
+        self.overlay_selection_for_diagnostics(id, query)
+            .is_some_and(|selection| selection.matches(id.version()))
+    }
+
+    fn overlay_selection_for_diagnostics(
+        &self,
+        id: PackageId,
+        query: OverlayQuery,
+    ) -> Option<OverlaySelection> {
+        let sources = self.sources.borrow();
+        let source = sources.get(id.source_id())?;
+        // Leave tag errors to commands that actually select downstream releases.
+        self.source_config
+            .resolve_overlay_selection(source.as_ref(), query)
+            .ok()
+            .flatten()
     }
 
     /// Collect downstream releases from the alternatives already
@@ -633,7 +643,7 @@ impl<'gctx> PackageRegistry<'gctx> {
         id: PackageId,
         alternatives: &mut Vec<IndexSummary>,
     ) -> Option<(PackageId, Vec<PackageId>)> {
-        if !self.gctx.cli_unstable().overlay_convention
+        if !self.gctx.cli_unstable().overlays_enabled()
             || matches!(self.overlay_updates, OverlayUpdates::OverlayOnly(_))
         {
             return None;
@@ -650,26 +660,21 @@ impl<'gctx> PackageRegistry<'gctx> {
         if !alternatives.iter().any(is_update) {
             return None;
         }
-        let sources = self.sources.borrow();
-        let source = sources.get(id.source_id())?;
-        let mode = self
-            .source_config
-            .overlay_mode(source.replaced_source_id())
-            .ok()?;
-        if mode != OverlayMode::Manual {
-            return None;
-        }
+        let selection = self.overlay_selection_for_diagnostics(id, OverlayQuery::Suggest)?;
 
         // Report overlays separately so they don't also count as "behind latest".
-        let candidates = alternatives
-            .extract_if(.., |entry| is_update(entry))
+        let candidates: Vec<_> = alternatives
+            .extract_if(.., |entry| {
+                is_update(entry) && selection.matches(entry.package_id().version())
+            })
             .map(|entry| entry.package_id())
             .collect();
-        Some((id, candidates))
+        (!candidates.is_empty()).then_some((id, candidates))
     }
 
     /// Query for locked versions and newer overlays of their upstream bases.
     async fn query_overlays(
+        &self,
         source: &dyn Source,
         dep: &Dependency,
         previous: &[PackageId],
@@ -681,6 +686,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             return query_with_context(source, dep, QueryKind::Exact, f).await;
         }
 
+        let selection = self
+            .source_config
+            .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)?;
         // Query each range separately so the index can skip parsing unrelated versions.
         let mut query = dep.clone();
         let mut seen = HashSet::default();
@@ -689,6 +697,9 @@ impl<'gctx> PackageRegistry<'gctx> {
             query_with_context(source, &query, QueryKind::Exact, &mut |summary| {
                 let id = summary.package_id();
                 if !dep.matches_id(id, mode) || !is_overlay_update(id.version(), locked.version()) {
+                    return;
+                }
+                if id != *locked && !selection.is_some_and(|s| s.matches(id.version())) {
                     return;
                 }
                 // Skip candidates already returned by another range.
@@ -718,6 +729,13 @@ impl<'gctx> PackageRegistry<'gctx> {
             f(summary);
         })
         .await?;
+
+        if !missing.is_empty() {
+            let selection = self
+                .source_config
+                .resolve_overlay_selection(source, OverlayQuery::UpdateLocked)?;
+            missing.retain(|id| selection.is_some_and(|s| s.matches(id.version())));
+        }
 
         let mode = self.gctx.version_req_match_mode();
         for id in missing {
@@ -937,7 +955,7 @@ impl<'gctx> Registry for PackageRegistry<'gctx> {
                             .await
                     }
                     OverlayUpdates::OverlayOnly(map) if let Some(ids) = map.for_query(dep, kind) => {
-                        Self::query_overlays(&*source, dep, ids, callback).await
+                        self.query_overlays(&*source, dep, ids, callback).await
                     }
                     OverlayUpdates::Normal
                     // No previous version applies to this query.
